@@ -1,0 +1,36 @@
+# drafftink 分层 monorepo（2026-09-25 合并 school-hub + drafftink-homework）。
+#
+# 为什么合并：消除跨仓库 path 依赖的接口漂移——hub-core 改字段，桌面端在
+# 编译期立刻暴露遗漏，不用再"两端各 check 一遍再人肉对账"。
+# 为将来移动端（Kotlin uniffi / ArkTS NAPI）复用 Rust 内核预留 crate 边界：
+# hub-core / hub-sdk / hub-p2p 不依赖任何 GUI，可被 FFI 直接包。
+#
+# 日常构建：根目录 `cargo build` 只编桌面端（default-members）；
+# 全量验证：`cargo check --workspace` / `cargo clippy --workspace --all-targets
+# -- -D warnings` / `cargo test --workspace`。
+#
+# hub-api 是"测试/验证用"的独立 HTTP 服务（P2P 路线下桌面端不依赖它运行），
+# 保留在 workspace 内但不进 default-members——它只被旧的 REST e2e 用例打到。
+[workspace]
+resolver = "2"
+members = ["crates/*", "apps/*"]
+default-members = ["apps/desktop"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+# 内部 crate：全 workspace 唯一 path 来源（成员一律 { workspace = true }）。
+hub-core = { path = "crates/hub-core" }
+hub-sdk = { path = "crates/hub-sdk" }
+hub-p2p = { path = "crates/hub-p2p" }
+
+# 版本在各成员间本就一致的"无特征分歧"依赖，顺手收拢。
+# 注意：tokio / serde / chrono / sqlx **没有**收拢——它们各成员的 feature
+# 组合不同（桌面端 sqlite+native、hub-core/api 走 rustls、hub-p2p 用 tokio full），
+# 收拢成并集会迫使 hub-api 连带编译 native-tls 栈；版本已在各 Cargo.toml
+# 对齐（tokio 1 / serde 1 / chrono 0.4 / sqlx 0.7），留待真需要时再收。
+anyhow = "1"
+thiserror = "1"
+serde_json = "1"

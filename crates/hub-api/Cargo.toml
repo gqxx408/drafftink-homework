@@ -1,0 +1,25 @@
+[package]
+name = "hub-api"
+version = "0.1.0"
+edition = "2021"
+description = "校本数据流通中枢的 HTTP 服务端（axum + JWT + 动态预警规则）。"
+
+[dependencies]
+anyhow = "1"
+axum = "0.7"
+axum-extra = { version = "0.9", features = ["typed-header"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+hub-core = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+sqlx = { version = "0.7", default-features = false, features = ["runtime-tokio-rustls", "sqlite"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+tracing = "0.1"
+
+[dev-dependencies]
+jsonwebtoken = "9" # 造攻击 token（错 secret/过期/篡改）以便正向验证鉴权逻辑
+serde_json = { workspace = true }
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+# L5（P2P 传输测试）预留：仅 JSON 特性，默认不打 native-tls/OpenSSL，避免引入系统 OpenSSL 依赖。
+reqwest = { version = "0.11", default-features = false, features = ["json"] }

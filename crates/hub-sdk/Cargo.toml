@@ -1,0 +1,18 @@
+[package]
+name = "hub-sdk"
+version = "0.1.0"
+edition = "2021"
+description = "校本教学套件的 REST 客户端 SDK（reqwest）。"
+
+[dependencies]
+anyhow = { workspace = true }
+hub-core = { workspace = true }
+# 关闭默认（native-tls/OpenSSL）传输，改用纯 Rust 的 rustls。
+# rustls-tls 使用 webpki-roots（内置 Mozilla 根证书），无需系统 OpenSSL。
+# charset/http2 为原默认子集，保留以保证行为等价。
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "charset", "http2"] }
+serde_json = { workspace = true }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

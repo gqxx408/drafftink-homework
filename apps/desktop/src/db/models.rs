@@ -1,0 +1,296 @@
+//! 数据模型：一个结构体对应数据库里的一张表。
+//!
+//! 大白话：`sqlx::FromRow` 会帮我们把数据库里的一行数据，自动“翻译”成一个结构体，
+//! 这样代码里就可以直接写 `class.name` 而不是手动去抠数据库的每一列。
+
+use sqlx::FromRow;
+use std::str::FromStr;
+
+/// 作业/考试类型。给成绩归一化与预警判定提供语境：不同难度的考试不能直接比分数，
+/// 所以同步成绩到中枢时要带一个类型标签（如模考分数偏高，按 0.85 打折再比较）。
+///
+/// 字符串形式与中枢约定一致：
+/// - `"regular"` → 常规作业/考试（难度系数 1.0）
+/// - `"homework"` → 回家作业。中枢侧对应 `WorkType::Homework`：难度系数 1.0（与常规同级），
+///   但因**无人监考**不计入考试均分，同时参与"作业 vs 考试"的一致性提示。
+/// - `"quiz"`    → 随堂测
+/// - `"mock"`    → 模考
+/// - `"final"`   → 期末考试
+/// - `"competition"` → 竞赛
+///
+/// ⚠️ 新增变体时必须同时更新 `ALL`／`as_str`／`label`／`FromStr` 四处，
+/// 尤其 `ALL` 的长度要与枚举数一致（下拉框从 `ALL` 渲染）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExamType {
+    Regular,
+    /// 回家作业：老师日常最常用的类型。
+    Homework,
+    Quiz,
+    Mock,
+    Final,
+    Competition,
+}
+
+impl ExamType {
+    /// 全部取值，供下拉框按固定顺序展示。
+    pub const ALL: [ExamType; 6] = [
+        ExamType::Regular,
+        ExamType::Homework,
+        ExamType::Quiz,
+        ExamType::Mock,
+        ExamType::Final,
+        ExamType::Competition,
+    ];
+
+    /// 中枢约定的字符串形式（全小写，落库也是它）。
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ExamType::Regular => "regular",
+            ExamType::Homework => "homework",
+            ExamType::Quiz => "quiz",
+            ExamType::Mock => "mock",
+            ExamType::Final => "final",
+            ExamType::Competition => "competition",
+        }
+    }
+
+    /// 界面展示用的中文标签。
+    pub fn label(&self) -> &'static str {
+        match self {
+            ExamType::Regular => "常规",
+            ExamType::Homework => "回家作业",
+            ExamType::Quiz => "随堂测",
+            ExamType::Mock => "模考",
+            ExamType::Final => "期末考",
+            ExamType::Competition => "竞赛",
+        }
+    }
+
+    /// 下拉框选项文案：比 [`ExamType::label`] 多一个图标（回家作业是日常主项，给点存在感）。
+    pub fn menu_label(&self) -> &'static str {
+        match self {
+            ExamType::Homework => "回家作业 ✏️",
+            other => other.label(),
+        }
+    }
+
+    /// 是否算"考试"（有监考、可信度较高）。
+    ///
+    /// 与中枢 `WorkType::is_exam()` 保持一致：回家作业与随堂测都**不算**考试，
+    /// 因此不进考试均分，但要参与"作业明显好于考试"的一致性提示。
+    pub fn is_exam(&self) -> bool {
+        matches!(
+            self,
+            ExamType::Regular | ExamType::Mock | ExamType::Final | ExamType::Competition
+        )
+    }
+}
+
+impl std::fmt::Display for ExamType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// "mock" → ExamType::Mock；识别不了的回退成 Regular（对旧数据友好，不报错）。
+///
+/// 除中枢约定的英文串外，也认老师可能直接写的中文（"回家作业"），
+/// 便于从表格/配置里手工录入时不至于被当成常规作业。
+impl std::str::FromStr for ExamType {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s.trim().to_ascii_lowercase().as_str() {
+            "quiz" => ExamType::Quiz,
+            "homework" | "回家作业" | "回家作业 ✏️" => ExamType::Homework,
+            "mock" => ExamType::Mock,
+            "final" => ExamType::Final,
+            "competition" => ExamType::Competition,
+            // 空串、NULL 字符串、未知值一律视为常规作业
+            _ => ExamType::Regular,
+        })
+    }
+}
+
+// ---- sqlx 支持：ExamType 以 `TEXT`（小写字符串）形式进出 SQLite ----
+
+impl sqlx::Type<sqlx::Sqlite> for ExamType {
+    fn type_info() -> sqlx::sqlite::SqliteTypeInfo {
+        <String as sqlx::Type<sqlx::Sqlite>>::type_info()
+    }
+}
+
+impl<'q> sqlx::Encode<'q, sqlx::Sqlite> for ExamType {
+    fn encode_by_ref(
+        &self,
+        buf: &mut Vec<sqlx::sqlite::SqliteArgumentValue<'q>>,
+    ) -> sqlx::encode::IsNull {
+        use std::borrow::Cow;
+        buf.push(sqlx::sqlite::SqliteArgumentValue::Text(Cow::Owned(
+            self.as_str().to_owned(),
+        )));
+        sqlx::encode::IsNull::No
+    }
+}
+
+impl<'r> sqlx::Decode<'r, sqlx::Sqlite> for ExamType {
+    fn decode(
+        value: sqlx::sqlite::SqliteValueRef<'r>,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let s = <String as sqlx::Decode<'r, sqlx::Sqlite>>::decode(value)?;
+        Ok(ExamType::from_str(&s).unwrap_or(ExamType::Regular))
+    }
+}
+
+/// 老师账号（对应 `users` 表）。
+/// `password_hash` 存的是 bcrypt 哈希，登录时用明文比对哈希，库里不留明文密码。
+/// `username`/`created_at` 登录查询时会用到，但界面不直接展示，所以加上 allow。
+#[allow(dead_code)]
+#[derive(Debug, Clone, FromRow)]
+pub struct User {
+    pub id: i32,
+    pub username: String,
+    pub password_hash: String,
+    pub display_name: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// 班级（对应 `classes` 表）
+#[derive(Debug, Clone, FromRow)]
+pub struct Class {
+    pub id: i32,
+    pub name: String,
+}
+
+/// 学生（对应 `students` 表）
+#[allow(dead_code)] // class_id 等字段为查询/关联预留
+#[derive(Debug, Clone, FromRow)]
+pub struct Student {
+    pub id: i32,
+    pub class_id: i32,
+    pub name: String,
+    pub student_number: String,
+}
+
+/// 作业（对应 `assignments` 表）
+/// `date` 格式为 YYYY-MM-DD。
+/// 数据库里仍有 `class_id` / `subject` 两列，但界面与统计都用不到，故不映射进结构体。
+#[derive(Debug, Clone, FromRow)]
+pub struct Assignment {
+    pub id: i32,
+    pub date: String,
+    pub title: String,
+    /// 作业/考试类型：同步成绩到中枢时选择按哪种难度归一化（旧作业默认 Regular）
+    pub exam_type: ExamType,
+}
+
+/// 本地缓存的预警（对应 `local_warnings` 表）。
+///
+/// 把中枢下发的预警按“本地学生”存一份在本机，断网也能看、也能按老师隔离。
+/// - `student_id`：本地 `students` 表的自增 id（用它把圆点挂到具体学生行上）
+/// - `warning_id`：中枢那条预警的 id（唯一，供 UPSERT / 确认预警用）
+/// - `reason`：预警原因，此处把中枢的 `signals` 列表用换行拼成一段文字
+/// - `severity`：High / Medium / Low
+/// - `status`：Open / Acknowledged
+#[derive(Debug, Clone, FromRow)]
+pub struct LocalWarning {
+    pub student_id: i32,
+    pub warning_id: String,
+    pub reason: String,
+    pub severity: String,
+    pub status: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// 交作业明细（对应 `submissions` 表；一张作业 × 一个学生 = 一行）
+///
+/// - `status`：已交 / 未交 / 补交 / 免做
+/// - `score`：成绩可以是数字或等级，允许为空
+/// - `correction_status`：无需订正 / 待订正 / 已订正
+/// - `wrong_questions`：错题题号，如 "1,3,5"；没有就为空
+///
+/// 说明：数据库里还有 `id` 与 `hub_synced` 两列，但代码从不读取，故不映射进结构体。
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct Submission {
+    pub assignment_id: i32,
+    pub student_id: i32,
+    pub status: String,
+    pub score: Option<String>,
+    pub correction_status: String,
+    pub wrong_questions: Option<String>,
+}
+
+/// 一名学生在整个学期（某个班级所有作业）上的聚合统计数据。
+/// 由后台 worker 跨作业汇总后一次回传，前端据此计算学期总评的 6 个维度。
+#[derive(Debug, Clone)]
+pub struct StudentSemesterStat {
+    pub student_id: i32,
+    pub student_name: String,
+    /// 学号（直接照搬 students 表）
+    pub student_number: String,
+    /// 该班作业总次数（对班级里每名学生都一样）
+    pub assignment_count: i32,
+    /// 已交次数（status = 已交 或 补交）
+    pub submitted: i32,
+    /// 未交次数
+    pub absent: i32,
+    /// 补交次数
+    pub makeup: i32,
+    /// 免做次数
+    pub exempt: i32,
+    /// 需订正总次数（待订正 + 已订正）
+    pub need_correct: i32,
+    /// 已订正次数
+    pub corrected: i32,
+    /// 全部成绩转换为百分制后的平均分
+    pub avg_score: f32,
+    /// 前半学期平均分（按作业日期对半分）
+    pub first_half_avg: f32,
+    /// 后半学期平均分
+    pub second_half_avg: f32,
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 回家的作业是老师日常主项：必须能被选（在 ALL 里）、能落库（"homework"）、
+    /// 能反解回来（含中文写法），且不算"考试"（不进考试均分）。
+    #[test]
+    fn test_homework_variant_roundtrip() {
+        assert!(ExamType::ALL.contains(&ExamType::Homework), "下拉框要有它");
+        assert_eq!(ExamType::ALL.len(), 6, "ALL 的长度必须跟上枚举数");
+        assert_eq!(ExamType::Homework.as_str(), "homework");
+        assert_eq!(ExamType::Homework.label(), "回家作业");
+        assert_eq!(ExamType::Homework.menu_label(), "回家作业 ✏️");
+        assert!(!ExamType::Homework.is_exam(), "回家作业无人监考，不算考试");
+
+        // 英文（中枢约定）与中文（老师手写）都要能解析。
+        assert_eq!("homework".parse::<ExamType>(), Ok(ExamType::Homework));
+        assert_eq!("HOMEWORK".parse::<ExamType>(), Ok(ExamType::Homework));
+        assert_eq!("回家作业".parse::<ExamType>(), Ok(ExamType::Homework));
+        assert_eq!("回家作业 ✏️".parse::<ExamType>(), Ok(ExamType::Homework));
+
+        // 显示（=落库值）与中枢约定一致。
+        assert_eq!(ExamType::Homework.to_string(), "homework");
+    }
+
+    /// 老数据不受影响：空串/未知值仍回退成常规作业。
+    #[test]
+    fn test_legacy_values_still_regular() {
+        assert_eq!("".parse::<ExamType>(), Ok(ExamType::Regular));
+        assert_eq!("regular".parse::<ExamType>(), Ok(ExamType::Regular));
+        assert_eq!("不认识的值".parse::<ExamType>(), Ok(ExamType::Regular));
+        assert!(ExamType::Regular.is_exam());
+        assert!(!ExamType::Quiz.is_exam(), "随堂测不算考试（与中枢一致）");
+    }
+
+    /// 每个变体都必须能自洽地 as_str → from_str 往返（新增变体时最容易漏）。
+    #[test]
+    fn test_all_variants_roundtrip() {
+        for et in ExamType::ALL {
+            let s = et.as_str();
+            assert_eq!(s.parse::<ExamType>(), Ok(et), "{s} 应能反解回原类型");
+            assert!(!s.is_empty());
+            assert!(!et.label().is_empty());
+        }
+    }
+}

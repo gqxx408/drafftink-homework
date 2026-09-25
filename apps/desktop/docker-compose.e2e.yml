@@ -1,0 +1,83 @@
+# 多容器端到端测试编排：模拟 3 台“电脑”同时操作中枢。
+#
+# 一键运行（在 drafftink-homework 目录下）：
+#   docker compose -f docker-compose.e2e.yml up --build
+#
+# 说明：
+#   - hub-api   校本数据中枢（REST + SQLite）。e2e 测试通过它的 8080 端口打真实请求。
+#   - e2e       测试运行器。build 时预编译，启动后等中枢就绪 → 串行跑 4 个场景，
+#               通过输出绿色 ✅，失败输出红色 diff 并让容器非零退出。
+#   - postgres  应用主库（规范里要的“三容器”之一）。当前 e2e 直接验中枢 REST，
+#               不依赖它；保留以便将来用 PG 跑全链路。
+#
+# 断网/恢复场景：e2e 容器挂载宿主 docker.sock，用 `docker stop/start hub-api-e2e`
+# 模拟一台电脑网线被拔/插回，验证数据能重连恢复（非 Docker 环境下该场景自动跳过）。
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: e2e-pg
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: drafftink_homework
+    ports:
+      - "5433:5432"                 # 与主 compose 错开端口，避免冲突
+    volumes:
+      - e2e_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d drafftink_homework"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [e2e]
+
+  hub-api:
+    build:
+      context: ../drafftink-hub/school-hub
+      dockerfile: Dockerfile.e2e.hub-api
+    container_name: hub-api-e2e       # 稳定名：断网场景测试用 docker stop/start 它
+    environment:
+      HUB_ADDR: 0.0.0.0:8080
+      HUB_DB_PATH: /data/hub.db
+      HUB_ADMIN_PASSWORD: admin123
+      HUB_JWT_SECRET: e2e-dev-secret
+    ports:
+      - "8080:8080"                   # 便于宿主机也 curl 一眼
+    volumes:
+      - hubdata:/data                 # SQLite 卷：e2e 容器直接开同一份播种/清理
+    healthcheck:
+      # 管理员登录成功才算真正 ready（迁移、admin、事件总线都已就绪）。
+      test: ["CMD-SHELL", "curl -fsS -X POST -H 'Content-Type: application/json' -d '{\"username\":\"admin\",\"password\":\"admin123\"}' http://localhost:8080/api/auth/login >/dev/null 2>&1"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    networks: [e2e]
+
+  e2e:
+    build:
+      context: ..                     # hw-tracker 用 path=../drafftink-hub 引用中枢 SDK，需公共父目录
+      dockerfile: drafftink-homework/Dockerfile.e2e
+    container_name: hw-tracker-e2e
+    depends_on:
+      hub-api:
+        condition: service_healthy
+    environment:
+      HUB_ADDR: http://hub-api:8080
+      HUB_E2E_DB_PATH: /data/hub.db
+      HUB_ADMIN_PASSWORD: admin123
+      E2E_CONTAINER: hub-api-e2e      # 断网场景 stop/start 的容器名
+      E2E_COLOR: "1"                  # 输出 ANSI 绿 ✅
+      RUST_BACKTRACE: "1"
+    volumes:
+      - hubdata:/data
+      - /var/run/docker.sock:/var/run/docker.sock   # 让 e2e 容器能 docker stop/start hub-api-e2e
+    networks: [e2e]
+
+volumes:
+  hubdata:
+  e2e_pg_data:
+
+networks:
+  e2e:

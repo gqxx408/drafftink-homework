@@ -1,0 +1,112 @@
+[package]
+name = "hw-tracker"
+version = "0.1.0"
+edition = "2021"
+description = "基于 Rust 的校本作业情况统计软件"
+
+[dependencies]
+# ── GUI：egui 是界面库，eframe 是它的窗口运行时 ──
+eframe = "0.28"
+egui = "0.28"
+
+# ── 数据库：sqlx 异步操作 SQLite ──
+# 说明：与 school-hub 的 hub-core 一致用的是 SQLite（main 自带，扫尾零运维）；
+# 连库即驱动内置，无需外起 PG 服务。0.7 版本与整个工作树保持一致。
+sqlx = { version = "0.7", features = [
+    "sqlite",           # SQLite 驱动
+    "runtime-tokio",    # 在 tokio 里跑
+    "macros",           # query!/query_as! 编译期校验（本工程用运行时 query，保留以防后续引入宏）
+    "chrono",           # 支持 chrono 时间类型（users.created_at）
+    "migrate",          # sqlx::migrate! 启动时自动建表
+] }
+
+# ── 读取 xlsx 学生名单（xlsx 支持已包含在默认特性里）──
+calamine = "0.24"
+
+# ── 密码加密：注册时把明文密码哈希后存库，登录时对比哈希（不在库里留明文）──
+bcrypt = "0.15"
+
+# ── 通用 id / token（为将来的跨机器同步预留）──
+uuid = { version = "1", features = ["v4"] }
+
+# ── 日期处理（订正逾期天数计算）──
+chrono = { version = "0.4", features = ["std"] }
+
+# ── 文件选择对话框（让老师选 xlsx 文件）──
+rfd = "0.14"
+
+# ── 学期末总评 PDF：打印六边形雷达图与报告 ──
+printpdf = "0.7"
+
+# ── 异步运行时 ──
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "sync",
+    "time",
+    "net",
+    "io-util",
+] }
+
+# ── 错误处理 ──
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+
+# ── 学生画像中枢 school-hub：共享领域模型（预警模型/事件/存储）──
+# 注意：真实仓库在 drafftink-hub/school-hub 下，不是 prompt 里写的 ../school-hub
+# 合并进 drafftink workspace 后，内部 crate 一律走 workspace 引用（根 Cargo.toml 统一 path）。
+hub-core = { workspace = true }
+
+# ── P2P 同步层：libp2p node + gossipsub + Ed25519 签名事件 + mDNS 发现 ──
+# 学校没有集中服务器，Host/Client（HTTP 中枢）模式不可用，主线同步走 P2P。
+# hub-p2p 已含双栈传输（QUIC 优先 + TCP 回退）、验签、幂等落库，直接复用不重写。
+hub-p2p = { workspace = true }
+
+# libp2p：版本与 hub-p2p 保持一致（0.54 是 hub-p2p 已落地的 ABI，降到 0.53 会连带改传输层）。
+# 这里显式声明是为了在 homework 侧直接使用 Multiaddr / IdentTopic 等类型。
+# 说明：不再声明 libp2p 的 "mdns" feature——学校防火墙拦 UDP/组播，mDNS 不可用。
+# 发现改为自研 TCP 扫描（src/p2p/discovery.rs）。hub-p2p 自身仍保留 mdns 代码
+# （feature 由它自己的 Cargo.toml 开启，供不限网络的部署使用），本工程在运行时
+# 用 Toggle 彻底关闭它：不监听、不组播、不产生事件。
+libp2p = { version = "0.54", features = [
+    "gossipsub",
+    "tcp",
+    "noise",
+    "yamux",
+    "identify",
+    "tokio",
+    "macros",
+] }
+# 身份密钥（Ed25519）：与 hub-p2p 的 SignedEvent 用同一套 Keypair 类型。
+libp2p-identity = { version = "0.2", features = ["ed25519"] }
+# 密钥文件以 hex 落盘（与 hub-p2p 的 HUB_P2P_KEY_HEX 同一编码）。
+hex = "0.4"
+# TCP 扫描发现：枚举本机网卡 IPv4 + 子网掩码（算出要扫的网段）。
+if-addrs = "0.15"
+# 读剪贴板：Excel 里复制一列分数 → 网格里"📋 粘贴成绩"批量录入。
+arboard = "3"
+# 可选体验：把"我的连接信息"渲染成二维码，同事扫码即添加（离线缓存里已有此 crate）。
+qrcode = "0.14"
+# 日志：P2P 事件链路要能溯源（trace_id/event_id/peer_id）。
+tracing = "0.1"
+
+# ── 异步并发（批量同步用 join_all）──
+futures = "0.3"
+
+# ── 配置读写（config.json）──
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+
+# ── 端到端测试专用（仅 test 目标，不影响主程序）──
+# e2e 测试直接操作 SQLite（播种老师/学生 + 清理）。
+# 主依赖已打开 sqlx 的 sqlite 特性，此处再显式声明只为测试目标自洽，无冲突。
+[dev-dependencies]
+sqlx = { version = "0.7", default-features = false, features = [
+    "sqlite",
+    "runtime-tokio",
+    "macros",
+] }
+tempfile = "3"
+# 旧的中心化 REST e2e 用例（打 hub-api）仍保留，故 dev 侧继续依赖 SDK；
+# 主程序（P2P 主线）已不再走 HTTP 中枢，所以它不在 [dependencies] 里。
+hub-sdk = { workspace = true }

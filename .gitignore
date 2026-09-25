@@ -1,0 +1,67 @@
+# ==================== Rust / Cargo ====================
+# 编译产物
+target/
+**/target/
+
+# 注意：本 workspace 含 bin（apps/desktop 的 hw-tracker、crates/hub-api），
+# 按 Cargo 官方建议应提交根 Cargo.lock 锁死依赖版本 —— 所以这里不忽略它。
+# 若将来改成纯库 workspace，再把下面这行取消注释：
+# Cargo.lock
+
+# 迁移产生的快照备份
+**/_backup_*/
+_backup_before_monorepo_*/
+
+# ==================== 运行时数据（绝不入库） ====================
+# 老师端 SQLite 主库
+data/
+**/data/
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/*.sqlite
+**/*.sqlite3
+
+# 身份与密钥（泄露 = 老师身份被冒用）
+**/identity.key
+**/hub_secret
+**/*.pem
+**/*.key
+**/peers.json
+**/pending_peers.json
+**/config.json
+
+# P2P 离线事件包 / 同步目录
+**/outbox/
+**/inbox/
+**/imported/
+**/sync_folder/
+
+# 自动备份
+**/backups/
+
+# ==================== 导出产物 ====================
+**/exports/
+**/*.pdf
+# 文档里的示例 PDF 保留
+!docs/**/*.pdf
+
+# ==================== 环境变量 / 密钥配置 ====================
+.env
+.env.*
+!.env.example
+
+# ==================== IDE / 编辑器 ====================
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# ==================== 系统文件 ====================
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# ==================== 日志 ====================
+**/*.log
+**/logs/

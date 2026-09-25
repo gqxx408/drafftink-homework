@@ -1,0 +1,27 @@
+[package]
+name = "hub-core"
+version = "0.1.0"
+edition = "2021"
+description = "校本教学套件的数据核心：领域模型、规则引擎、鉴权与 SQLite 存储。"
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = "0.1"
+bcrypt = "0.15"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+flate2 = "1" # gzip 压缩过期日志（log -> log.gz）
+jsonwebtoken = "9"
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+sqlx = { version = "0.7", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "migrate", "macros"] }
+thiserror = { workspace = true }
+tokio = { version = "1", features = ["sync", "time", "rt"] }
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "registry", "fmt", "time", "json"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+proptest = "1" # 对 warning_model 做属性测试（不 panic / 不变式）
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "macros"] }

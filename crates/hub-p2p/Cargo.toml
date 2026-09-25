@@ -1,0 +1,31 @@
+[package]
+name = "hub-p2p"
+version = "0.1.0"
+edition = "2021"
+description = "校本教学套件的 P2P 同步层：libp2p 双栈（UDP/QUIC 优先 + TCP 回退）+ gossipsub 广播 + 事件签名。"
+license = "MIT"
+
+[dependencies]
+hub-core = { workspace = true }
+libp2p = { version = "0.54", features = [
+    "tcp", "noise", "yamux",
+    "quic",
+    "mdns", "gossipsub", "identify",
+    "tokio", "macros",
+] }
+libp2p-identity = { version = "0.2", features = ["ed25519", "rand"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+hex = "0.4"
+anyhow = { workspace = true }
+futures = "0.3"
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "macros", "rt-multi-thread"] }
+sqlx = { version = "0.7", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "migrate"] }
+tempfile = "3"
