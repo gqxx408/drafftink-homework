@@ -674,7 +674,8 @@ const NAME_W: f32 = 150.0; // 姓名列
 const NO_W: f32 = 92.0;    // 学号列
 const COL_W: f32 = 128.0;  // 每次作业的成绩列
 const ROW_H: f32 = 58.0;
-const HDR_H: f32 = 48.0;
+/// 表头高三行：日期行 + 类型标签/标题首行 + 标题折行（最长两行，超出裁剪）。
+const HDR_H: f32 = 64.0;
 
 /// “整体一张表、统一滚动”的纵向成绩表本体。
 ///
@@ -704,11 +705,11 @@ fn grid_table(
         .horizontal_scroll_offset(class_data.grid_scroll_x)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                header_cell(ui, NAME_W, hdr_bg, |ui| {
+                header_cell(ui, "hdr_name", NAME_W, hdr_bg, |ui| {
                     ui.add_space(6.0);
                     ui.strong("姓名");
                 });
-                header_cell(ui, NO_W, hdr_bg, |ui| {
+                header_cell(ui, "hdr_no", NO_W, hdr_bg, |ui| {
                     ui.add_space(6.0);
                     ui.strong("学号");
                 });
@@ -717,18 +718,34 @@ fn grid_table(
                     let col_selected = (0..students.len()).any(|r| {
                         in_selection(&class_data.grid_state.selection, r, col_idx)
                     });
-                    let rect = header_cell(ui, COL_W, hdr_bg, |ui| {
-                        ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(&a.date).strong());
-                            ui.add_space(1.0);
-                            exam_type_tag(ui, &a.exam_type);
-                            // 列头菜单：全班标记 / 清空成绩 / 向下填充
-                            ui.menu_button("☰", |ui| {
-                                column_menu(ui, a.id, students, &mut pending);
+                    let rect = header_cell(ui, ("hdr", a.id), COL_W, hdr_bg, |ui| {
+                        // child Ui 继承的是父级**横向**布局，先切纵向，行与行才能从上往下排。
+                        ui.vertical(|ui| {
+                            // 第一行：日期 + ☰ 菜单（右缘）
+                            ui.horizontal(|ui| {
+                                ui.strong(egui::RichText::new(&a.date).small());
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        // 列头菜单：全班标记 / 清空成绩 / 向下填充
+                                        ui.menu_button("☰", |ui| {
+                                            column_menu(ui, a.id, students, &mut pending);
+                                        });
+                                    },
+                                );
+                            });
+                            // 类型标签 + 作业内容：同一行放不下时标题**自动换行**
+                            //（顶满列宽折行，最多两行；再长由 header_cell 裁剪兜底）。
+                            ui.horizontal_wrapped(|ui| {
+                                exam_type_tag(ui, &a.exam_type);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&a.title).small().weak(),
+                                    )
+                                    .wrap(),
+                                );
                             });
                         });
-                        ui.small(&a.title);
                     });
                     if col_selected {
                         ui.painter().rect_filled(rect, 6.0, selection_tint);
@@ -756,7 +773,7 @@ fn grid_table(
                 let bg = row_bg(row_idx);
                 ui.horizontal(|ui| {
                     // 左侧姓名列：学生姓名 + 预警圆点（点击展开详情）
-                    data_cell(ui, NAME_W, bg, |ui| {
+                    data_cell(ui, ("name", st.student_id), NAME_W, bg, |ui| {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.label(&st.name);
@@ -771,7 +788,7 @@ fn grid_table(
                         });
                     });
                     // 学号列
-                    data_cell(ui, NO_W, bg, |ui| {
+                    data_cell(ui, ("no", st.student_id), NO_W, bg, |ui| {
                         ui.add_space(4.0);
                         ui.weak(&st.student_no);
                     });
@@ -794,7 +811,7 @@ fn grid_table(
                             .focus
                             .map(|(sid, aid, _)| sid == st.student_id && aid == a.id)
                             .unwrap_or(false);
-                        let rect = data_cell(ui, COL_W, bg, |ui| {
+                        let rect = data_cell(ui, ("cell", a.id, st.student_id), COL_W, bg, |ui| {
                             cell(
                                 ui,
                                 class_data,
@@ -889,15 +906,30 @@ fn row_bg(i: usize) -> egui::Color32 {
 }
 
 /// 画一个表头格：固定尺寸的圆角背景 + 在矩形内放内容。返回矩形（选区高亮用）。
+///
+/// `id_salt`：同一父 Ui 里会连续创建多个子 Ui，必须给唯一的 id 防冲突。
 fn header_cell(
     ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
     width: f32,
     bg: egui::Color32,
     add_content: impl FnOnce(&mut egui::Ui),
 ) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, HDR_H), egui::Sense::hover());
     ui.painter().rect_filled(rect, 6.0, bg);
-    ui.allocate_ui_at_rect(rect, add_content);
+    // 固定矩形内画内容：必须用 `child_ui` 而不是 `allocate_ui_at_rect`——
+    // 后者在内容溢出矩形时会把**溢出宽度计入父光标**（egui 文档明说
+    // "If the contents overflow, more space will be allocated"），而表头里的
+    // 日期+类型标签+菜单容易超列宽，会把后续表头列越推越右，跟数据列错位。
+    // `child_ui` 只在矩形内布局、不推进父光标，列距恒等于 width + 间距。
+    // （不额外收窄裁剪：内容靠 wrap/布局自身保证不超宽，裁剪交给滚动区。）
+    let mut child = ui.child_ui_with_id_source(
+        rect,
+        *ui.layout(),
+        (egui::Id::new("grid_hdr_cell"), id_salt),
+        None,
+    );
+    add_content(&mut child);
     rect
 }
 
@@ -905,13 +937,21 @@ fn header_cell(
 /// 返回矩形（点击聚焦 / 选区叠加 / 聚焦描边都要用它）。
 fn data_cell(
     ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
     width: f32,
     bg: egui::Color32,
     add_content: impl FnOnce(&mut egui::Ui),
 ) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ROW_H), egui::Sense::hover());
     ui.painter().rect_filled(rect, 5.0, bg);
-    ui.allocate_ui_at_rect(rect, add_content);
+    // 同 header_cell：内容溢出不推进父光标，保证列距恒定（与表头逐列对齐）。
+    let mut child = ui.child_ui_with_id_source(
+        rect,
+        *ui.layout(),
+        (egui::Id::new("grid_data_cell"), id_salt),
+        None,
+    );
+    add_content(&mut child);
     rect
 }
 
@@ -1090,6 +1130,9 @@ fn cell(
             }
             if let Some(sc) = score {
                 sub.score = if sc.is_empty() { None } else { Some(sc) };
+                // 录了分就等于交了：老师的录入习惯是"打个分"，不会先翻状态。
+                // 不自动置的话，保存进库的是 (未交, 90)——预警把有分的学生当缺交算。
+                auto_submitted_when_scored(sub);
             }
         });
         if commit_score.is_some() {
@@ -1350,7 +1393,19 @@ fn save_all_button(
             // 全部排队成功 → 清空未保存区；标签的“●”也会跟着消失。
             // 数据已入库，撤销/重做栈里记的都是"未保存区"的快照，此时已无意义，
             // 清空以免老师 Ctrl+Z 把"已入库"的状态改回未保存态造成错觉。
+            //
+            // ⚠️ 同时把刚保存的值**写回 matrix**：数据库写入是异步的，matrix 还是
+            // 上一次加载时的旧快照——不清 dirty 又不回写的话，界面会"弹回"旧值
+            // （老师看到的就是"已交保存后变回未交"）。回写是乐观的，与"assume
+            // 排队即成功"的既有语义一致；真实失败下次刷新班级数据时会纠正。
+            for ((assign_id, stud_id), sub) in class_data.dirty_matrix.iter() {
+                if sub.status == "未录" {
+                    continue; // 未录的格子没保存过，matrix 保持原值
+                }
+                class_data.matrix.insert((*assign_id, *stud_id), sub.clone());
+            }
             class_data.dirty_matrix.clear();
+            class_data.score_edits.clear(); // 分数缓冲一并清掉，下一帧按回写后的值重新初始化
             class_data.grid_state.undo_stack.clear();
             class_data.grid_state.redo_stack.clear();
         }
@@ -1369,6 +1424,18 @@ fn to_optional(t: Option<String>) -> Option<String> {
             }
         }
         None => None,
+    }
+}
+
+/// 录了分就等于交了：往「未交/未录」的格子里填了非空分数 → 自动置为「已交」。
+///
+/// 为什么必须有：老师批量录成绩时只打分、不翻状态下拉（「📋 粘贴成绩」的提示语
+/// 也明说"只填成绩"）。不自动置的话，保存进库的是 `(未交, 90)`——成绩在库里、
+/// 人却按缺交算，预警把有分的学生当缺交，圆点全错。
+/// 已交/补交/免做保持不动；清空分数不回退状态（老师可能想保留"交了但没分"）。
+fn auto_submitted_when_scored(sub: &mut Submission) {
+    if sub.score.is_some() && matches!(sub.status.as_str(), "未交" | "未录" | "") {
+        sub.status = "已交".to_string();
     }
 }
 
@@ -1458,6 +1525,9 @@ fn warning_detail_window(
     .collapsible(false)
     .resizable(true)
     .default_width(360.0)
+    // 固定屏幕居中（与「添加作业」弹窗一致）：egui 的 Window 会记住上次被
+    // 拖到的位置，不锚定的话位置会到处乱飘。锚定后不可拖动，只能调整大小。
+    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
     .show(ctx, |ui| {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for w in &list {
@@ -1471,11 +1541,11 @@ fn warning_detail_window(
                     _ => egui::Color32::from_rgb(120, 120, 120),
                 };
 
-                // 顶行：严重级 + 状态 各自带色块
+                // 顶行：严重级 + 状态 各自带色块（存储保持英文，界面显示中文）
                 ui.horizontal(|ui| {
-                    ui.colored_label(sev_color, w.severity.clone());
+                    ui.colored_label(sev_color, severity_zh(&w.severity));
                     ui.separator();
-                    ui.colored_label(status_color, w.status.clone());
+                    ui.colored_label(status_color, status_zh(&w.status));
                     ui.separator();
                     ui.weak(format_time(&w.created_at));
                     // Open 预警才给“确认”按钮
@@ -1488,11 +1558,11 @@ fn warning_detail_window(
                         to_ack = Some(w.warning_id.clone());
                     }
                 });
-                // 原因（sigenals 已用换行拼成多行）
+                // 原因（reason 已用换行拼成多行；学科前缀也翻成中文）
                 for sig in w.reason.lines() {
                     let sig = sig.trim();
                     if !sig.is_empty() {
-                        ui.label(sig);
+                        ui.label(reason_zh(sig));
                     }
                 }
                 ui.separator();
@@ -1515,6 +1585,42 @@ fn warning_detail_window(
     if close {
         *open = None;
     }
+}
+
+/// 严重度的中文显示名（库里存英文便于代码比较，只在界面翻译）。
+fn severity_zh(s: &str) -> &str {
+    match s.to_ascii_uppercase().as_str() {
+        "HIGH" => "高危",
+        "MEDIUM" => "中等",
+        "LOW" => "低",
+        _ => s,
+    }
+}
+
+/// 预警状态的中文显示名。
+fn status_zh(s: &str) -> &str {
+    match s {
+        "Open" => "未处理",
+        "Acknowledged" => "已确认",
+        _ => s,
+    }
+}
+
+/// 原因行开头的学科前缀翻译（引擎落库时是 "Math：..."，界面显示 "数学：..."）。
+fn reason_zh(line: &str) -> String {
+    for (en, zh) in [
+        ("Math", "数学"),
+        ("Chinese", "语文"),
+        ("English", "英语"),
+        ("Other", "综合"),
+    ] {
+        for colon in ["：", ":"] {
+            if let Some(rest) = line.strip_prefix(format!("{en}{colon}").as_str()) {
+                return format!("{zh}{colon}{rest}");
+            }
+        }
+    }
+    line.to_string()
 }
 
 
@@ -1748,6 +1854,8 @@ fn paste_scores_button(
         }
         let n = batch_edit(class_data, &keys, "粘贴成绩", |s, idx| {
             s.score = if values[idx].is_empty() { None } else { Some(values[idx].clone()) };
+            // 与单格录入同一语义：填了分就是交了（见 auto_submitted_when_scored）。
+            auto_submitted_when_scored(s);
         });
         *status_message = if n > 0 {
             format!("已粘贴 {n} 个成绩（未保存）")
@@ -1766,6 +1874,103 @@ fn format_time(when: &chrono::DateTime<chrono::Utc>) -> String {
 mod tests {
     use super::*;
     use crate::db::{Assignment, Student};
+
+    /// 无头布局回归：表头格与数据格必须**逐列 X 对齐**。
+    ///
+    /// 复刻 grid_table 的真实写法（含长标题折行的表头、真实 cell 内容），
+    /// 跑一帧后断言：同一次作业列的表头 left == 每一行数据格 left。
+    /// 守护 egui `allocate_ui_at_rect`"内容溢出计入父光标"的坑（曾导致表头逐列右漂）。
+    #[test]
+    fn test_header_and_data_columns_stay_aligned() {
+        let mut cd = fixture(3, 2);
+        let rows = build_student_rows(&cd);
+        let assignments: Vec<Assignment> = cd.assignments.clone();
+        let _warnings: std::collections::HashMap<i32, Vec<LocalWarning>> =
+            std::collections::HashMap::new();
+
+        let hdr_bg = egui::Color32::from_rgb(235, 240, 250);
+        let white = egui::Color32::WHITE;
+
+        let mut header_lefts: Vec<f32> = Vec::new();
+        let mut row_lefts: Vec<Vec<f32>> = vec![Vec::new(); assignments.len()];
+
+        egui::__run_test_ui(|ui| {
+            // ---- 表头行：照抄 grid_table ----
+            ui.horizontal(|ui| {
+                header_cell(ui, "h_name", NAME_W, hdr_bg, |ui| {
+                    ui.strong("姓名");
+                });
+                header_cell(ui, "h_no", NO_W, hdr_bg, |ui| {
+                    ui.strong("学号");
+                });
+                for a in &assignments {
+                    let rect = header_cell(ui, ("h", a.id), COL_W, hdr_bg, |ui| {
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.strong(egui::RichText::new(&a.date).small());
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.menu_button("☰", |_| {});
+                                    },
+                                );
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                exam_type_tag(ui, &a.exam_type);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&a.title).small().weak(),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                        });
+                    });
+                    header_lefts.push(rect.left());
+                }
+            });
+            ui.separator();
+
+            // ---- 数据行：照抄 grid_table（含真实 cell 内容）----
+            for (ri, st) in rows.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    data_cell(ui, ("n", st.student_id), NAME_W, white, |ui| {
+                        ui.label(&st.name);
+                    });
+                    data_cell(ui, ("no", st.student_id), NO_W, white, |ui| {
+                        ui.weak(&st.student_no);
+                    });
+                    for (ci, a) in assignments.iter().enumerate() {
+                        let rect = data_cell(
+                            ui,
+                            ("c", a.id, st.student_id),
+                            COL_W,
+                            white,
+                            |ui| {
+                                cell(ui, &mut cd, a, st, None, ri, ci, None, None);
+                            },
+                        );
+                        row_lefts[ci].push(rect.left());
+                    }
+                });
+            }
+        });
+
+        // 断言：每次作业列，表头 left 与三行数据格 left 全部一致（±0.6px 容差）
+        assert_eq!(
+            header_lefts.len(),
+            assignments.len(),
+            "表头格数量不对"
+        );
+        for (ci, &hl) in header_lefts.iter().enumerate() {
+            for (ri, &dl) in row_lefts[ci].iter().enumerate() {
+                assert!(
+                    (hl - dl).abs() < 0.6,
+                    "第 {ci} 列错位：表头 left={hl:.1}，第 {ri} 行数据格 left={dl:.1}"
+                );
+            }
+        }
+    }
 
     /// 构造一个最小可用的 ClassTabData（纯内存，不碰库）。
     fn fixture(students: usize, assignments: usize) -> ClassTabData {
@@ -1821,6 +2026,43 @@ mod tests {
         undo_once(&mut cd, &mut String::new());
         assert!(cd.dirty_matrix.is_empty(), "撤销应删除新建的 dirty 条目");
         assert_eq!(cd.grid_state.redo_stack.len(), 1);
+    }
+
+    /// 录了分就等于交了：往「未交/未录」的格子填分数 → 自动置「已交」。
+    /// 这是"保存后 (未交, 90)"回归的锁定测试——预警按状态算缺交，状态错了圆点全错。
+    #[test]
+    fn test_score_entry_auto_submits_unsubmitted_cell() {
+        let mut cd = fixture(1, 1);
+        let key = (10, 100);
+        // 只录分数（不动状态下拉）——老师最常用的路径。
+        commit_cell(&mut cd, key, "录入成绩", |s| {
+            s.score = Some("90".into());
+            auto_submitted_when_scored(s);
+        });
+        let sub = cd.dirty_matrix.get(&key).unwrap();
+        assert_eq!(sub.status, "已交", "未交格子录了分必须自动变已交");
+        assert_eq!(sub.score.as_deref(), Some("90"));
+
+        // 空分数（清空成绩）不触发：保持原状态。
+        let mut cd2 = fixture(1, 1);
+        commit_cell(&mut cd2, key, "录入成绩", |s| {
+            s.score = None;
+            auto_submitted_when_scored(s);
+        });
+        assert_ne!(
+            cd2.dirty_matrix.get(&key).map(|s| s.status.as_str()),
+            Some("已交"),
+            "清空分数不得自动置已交"
+        );
+
+        // 已是「免做」的格子录分数：尊重老师的选择，不改状态。
+        let mut cd3 = fixture(1, 1);
+        commit_cell(&mut cd3, key, "标记免做", |s| s.status = "免做".into());
+        commit_cell(&mut cd3, key, "录入成绩", |s| {
+            s.score = Some("88".into());
+            auto_submitted_when_scored(s);
+        });
+        assert_eq!(cd3.dirty_matrix.get(&key).unwrap().status, "免做");
     }
 
     /// 改前已有 dirty 条目 → 撤销把那条快照原样写回（不删）。

@@ -25,7 +25,21 @@ futures = "0.3"
 tokio-util = { version = "0.7", features = ["rt"] }
 tracing = "0.1"
 
+# ── headless peer（src/bin/p2p_peer.rs，e2e 双容器端到端测试入口）专需 ──
+# sqlx：bin 直接开本地 hub.db（hub-core 的 SqliteStore）。feature 组合与
+# hub-core / hub-api 对齐（runtime-tokio-rustls），不引入 native-tls 栈。
+# 注：此前 sqlx 只在 dev-dependencies（测试自建库）；现在 bin 运行期也要开库，
+# 故提升为正式依赖，dev 侧不再重复声明。
+sqlx = { version = "0.7", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "migrate"] }
+# 控制 API（测试专用驱动接口）：与 hub-api 同版本 axum，不引入第二套 HTTP 框架。
+axum = "0.7"
+# TCP 扫描发现：枚举本机网卡 IPv4 + 掩码（与桌面端同一实现，全程 TCP 单播）。
+if-addrs = "0.15"
+# bin 的日志初始化（tracing 输出到 stderr，docker logs 可查）。
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "macros", "rt-multi-thread"] }
-sqlx = { version = "0.7", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "migrate"] }
 tempfile = "3"
+# p2p_e2e（双容器端到端）：控制 API 的 HTTP 客户端。rustls 纯 Rust 栈，避免 OpenSSL。
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

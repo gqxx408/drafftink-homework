@@ -87,12 +87,16 @@ pub struct MyApp {
     pub config: Option<Config>,
     /// 首次启动向导：`Some` 时界面会盖一个选模式的小窗，确定后落盘
     pub first_run_wizard: Option<FirstRunWizard>,
+    /// 同步/预警后台任务句柄：它一死，预警/圆点就永远不更新且毫无声息，
+    /// 必须在界面上把"后台已停止"喊出来，否则老师只会看到"圆点全灰"。
+    pub hub_worker: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl MyApp {
     /// 由 `main` 传入已经建好的通道。
     /// 数据库连接池与后台 worker 已在 `main` 的异步上下文里准备好，
     /// 这里不再需要 block_on，也就不会触发“运行时内嵌运行时”的 panic。
+    #[allow(clippy::too_many_arguments)] // 通道与模式都是启动期一次性注入，打包成结构体反而绕
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         db_tx: mpsc::Sender<DbCommand>,
@@ -101,6 +105,7 @@ impl MyApp {
         hub_rx: mpsc::Receiver<HubEvent>,
         hub_mode: HubMode,
         config: Option<Config>,
+        hub_worker: tokio::task::JoinHandle<()>,
     ) -> Self {
         // P2P 起步时先按"通道可用"显示，真实状态由 5 秒心跳纠正。
         let hub_connected = hub_mode.is_p2p();
@@ -157,6 +162,7 @@ impl MyApp {
             } else {
                 None
             },
+            hub_worker: Some(hub_worker),
         }
     }
 
@@ -902,8 +908,10 @@ impl eframe::App for MyApp {
                         })
                         .collect();
                     // 只装进“当前激活的”班级标签（发起加载的那个标签）
+                    let mut loaded_class_id: Option<i32> = None;
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         if let TabContent::Class { class_id } = tab.content {
+                            loaded_class_id = Some(class_id);
                             tab.class_data = Some(ClassTabData {
                                 class_id,
                                 students: students.clone(),
@@ -928,6 +936,11 @@ impl eframe::App for MyApp {
                         students.len(),
                         assignments.len()
                     );
+                    // 班级数据到位后立刻算一轮预警：重启后/首次进班圆点直接上色，
+                    // 不用等老师手动点「🔄 刷新预警」（此前重启后圆点全灰就是漏了这一步）。
+                    if let Some(class_id) = loaded_class_id {
+                        self.refresh_warnings(class_id);
+                    }
                 }
                 DbEvent::SemesterStatsLoaded(stats) => {
                     // 把这份统计存进“当前激活班级标签”自己的 semester_stats，
@@ -1060,6 +1073,18 @@ impl eframe::App for MyApp {
                     self.status_message = message;
                 }
                 HubEvent::WarningsUpdated { warnings } => {
+                    // 刷新完成：把工具栏的「正在刷新预警...」覆盖成结果，
+                    // 否则这条提示会永远挂在状态栏上（没有人清它）。
+                    self.status_message = if warnings.is_empty() {
+                        "预警已刷新：本班暂无预警（缺交≥2 或成绩下滑才会触发）".to_string()
+                    } else {
+                        let open = warnings.iter().filter(|w| w.status == "Open").count();
+                        format!(
+                            "预警已刷新：共 {} 条，其中 {} 条未处理（状态栏右侧看 🔴 名单）",
+                            warnings.len(),
+                            open
+                        )
+                    };
                     // 按本地学生 id 分组缓存，方便界面上按学生行找预警
                     let mut grouped: HashMap<i32, Vec<LocalWarning>> = HashMap::new();
                     for w in warnings {
@@ -1069,6 +1094,20 @@ impl eframe::App for MyApp {
                 }
             }
         }
+
+        // ---- 1.6 同步后台存活监测：它一死，预警/圆点就永远停在旧值且毫无声息 ----
+        if let Some(h) = &self.hub_worker {
+            if h.is_finished() {
+                self.hub_worker = None;
+                self.status_message =
+                    "⚠️ 同步/预警后台已停止（圆点不会再更新）——请重启软件；若复现请保留控制台日志反馈"
+                        .to_string();
+            }
+        }
+
+        // ---- 1.7 异步事件心跳：后台（db worker / hub worker）随时会推事件，
+        // 而 egui 只在有输入时重绘——不留心跳的话，预警/状态栏要等鼠标动一下才更新。
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
 
         // ---- 2. 底部状态栏：当前老师 + 最近结果 + 中枢红绿灯 + 登出 ----
         let teacher_name = self

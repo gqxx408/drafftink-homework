@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 description = "基于 Rust 的校本作业情况统计软件"
 
+[build-dependencies]
+# Windows 资源编译（exe 图标 + 版本信息），见 build.rs
+winresource = "0.1"
+
 [dependencies]
 # ── GUI：egui 是界面库，eframe 是它的窗口运行时 ──
 eframe = "0.28"
@@ -110,3 +114,5 @@ tempfile = "3"
 # 旧的中心化 REST e2e 用例（打 hub-api）仍保留，故 dev 侧继续依赖 SDK；
 # 主程序（P2P 主线）已不再走 HTTP 中枢，所以它不在 [dependencies] 里。
 hub-sdk = { workspace = true }
+# 冒烟测试（tests/smoke.rs）现场生成「学号/姓名」xlsx 样本，免手工维护二进制 fixture。
+rust_xlsxwriter = "0.79"

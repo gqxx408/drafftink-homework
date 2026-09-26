@@ -25,11 +25,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 pub async fn init_db() -> Result<SqlitePool> {
     let database_url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "sqlite://./data/hw.db".to_string());
-
-    // 先保证目录存在（SQLite 不会自动建父目录）
-    if let Some(dir) = Path::new("./data").to_str() {
-        let _ = std::fs::create_dir_all(dir);
-    }
+    ensure_parent_dir(&database_url);
 
     let opts = SqliteConnectOptions::from_str(&database_url)?
         .create_if_missing(true)
@@ -39,6 +35,17 @@ pub async fn init_db() -> Result<SqlitePool> {
     // 自动跑 ./migrations 下的迁移脚本（自带 IF NOT EXISTS，重复启动也无害）
     sqlx::migrate!("./migrations").run(&pool).await?;
     Ok(pool)
+}
+
+/// 从 `sqlite://` 连接串里取出库文件路径，确保其**父目录**存在。
+///
+/// 目录跟随连接串而不是写死 `./data`：exe 搬家、`DATABASE_URL` 指到别处、
+/// 测试用临时目录时，都不会再把 data 目录建错地方（SQLite 不会自动建父目录）。
+fn ensure_parent_dir(database_url: &str) {
+    let path = database_url.trim_start_matches("sqlite://");
+    if let Some(parent) = Path::new(path).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
 }
 
 /// 连接 **hub.db**：P2P 同步层专用的第二本账。
@@ -52,7 +59,7 @@ pub async fn init_db() -> Result<SqlitePool> {
 pub async fn init_hub_db() -> Result<hub_core::store::SharedStore> {
     let url = std::env::var("HUB_DATABASE_URL")
         .unwrap_or_else(|_| "sqlite://./data/hub.db".to_string());
-    let _ = std::fs::create_dir_all("./data");
+    ensure_parent_dir(&url);
 
     let opts = SqliteConnectOptions::from_str(&url)?
         .create_if_missing(true)

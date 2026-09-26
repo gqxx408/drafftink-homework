@@ -1,0 +1,101 @@
+# # docker-compose.e2e.yml：P2P 双容器端到端（模拟两台老师电脑）
+#
+# 三个服务：
+#   - peer-a（张老师，class-3）/ peer-b（李老师，class-2）：headless peer；
+#   - runner：执行 crates/hub-p2p/tests/p2p_e2e.rs 的 7 个场景，决定退出码。
+#
+# 用法：
+#   docker compose -f docker-compose.e2e.yml up --abort-on-container-exit   # 跑 7 场景
+#   docker compose -f docker-compose.e2e.yml down -v                       # 清容器与卷
+#
+# 硬性要求：
+#   - 两 peer 的 data 目录**独立 volume**（peer-a-data / peer-b-data），串数据测试无意义；
+#   - shared-sync 共享卷承载通道 B（离线事件包）；
+#   - 控制 API 只监听容器内网（0.0.0.0:9100），不映射宿主端口；
+#   - 固定子网 172.20.0.0/24 + 固定 IP：TCP 扫描发现要能覆盖对端，
+#     场景 7 的 iptables 规则也要按 IP 精确 DROP。
+#   - NET_ADMIN：允许容器内自改 iptables（场景 7）；生产镜像不给。
+
+services:
+  peer-a:
+    build:
+      context: .
+      dockerfile: Dockerfile.e2e
+      target: runtime
+    container_name: e2e-peer-a
+    environment:
+      PEER_NAME: "张老师"
+      CLASS_TOPICS: "class-3"
+      DATA_DIR: "/data"
+      SYNC_FOLDER: "/sync"
+      P2P_PORT: "4001"        # 握手/发现端口（TCP 单播）
+      HUB_P2P_TCP_PORT: "4002" # libp2p 数据通道（TCP + Noise）
+      CTRL_PORT: "9100"        # 控制 API（仅容器内网）
+    volumes:
+      - "peer-a-data:/data"
+      - "shared-sync:/sync"
+    cap_add:
+      - NET_ADMIN
+    networks:
+      p2p-net:
+        ipv4_address: 172.20.0.11
+
+  peer-b:
+    build:
+      context: .
+      dockerfile: Dockerfile.e2e
+      target: runtime
+    container_name: e2e-peer-b
+    environment:
+      PEER_NAME: "李老师"
+      CLASS_TOPICS: "class-2"
+      DATA_DIR: "/data"
+      SYNC_FOLDER: "/sync"
+      P2P_PORT: "4001"
+      HUB_P2P_TCP_PORT: "4002"
+      CTRL_PORT: "9100"
+    volumes:
+      - "peer-b-data:/data"
+      - "shared-sync:/sync"
+    cap_add:
+      - NET_ADMIN
+    networks:
+      p2p-net:
+        ipv4_address: 172.20.0.12
+
+  runner:
+    build:
+      context: .
+      dockerfile: Dockerfile.e2e
+      target: builder
+    container_name: e2e-runner
+    depends_on:
+      - peer-a
+      - peer-b
+    environment:
+      PEER_A_URL: "http://peer-a:9100"
+      PEER_B_URL: "http://peer-b:9100"
+      E2E_PEER_A_CONTAINER: "e2e-peer-a"
+      E2E_PEER_B_CONTAINER: "e2e-peer-b"
+      E2E_PEER_B_IP: "172.20.0.12"
+      RUST_LOG: "info"
+    volumes:
+      # 测试要 docker pause/unpause/logs/exec：共享宿主 docker 守护进程。
+      - "/var/run/docker.sock:/var/run/docker.sock"
+    networks:
+      - p2p-net
+    # --test-threads=1：场景之间有状态依赖（信任列表/订阅/事件累积），必须串行。
+    command: ["/usr/local/bin/p2p_e2e", "--ignored", "--nocapture", "--test-threads=1"]
+
+networks:
+  p2p-net:
+    driver: bridge
+    name: e2e-p2p-net # 固定网络名：场景 7 用 docker exec + iptables，不依赖网络名
+    ipam:
+      config:
+        - subnet: 172.20.0.0/24 # 固定子网，保证 TCP 扫描能覆盖对端
+
+volumes:
+  peer-a-data:
+  peer-b-data:
+  shared-sync: # 通道 B（离线事件包）共享卷

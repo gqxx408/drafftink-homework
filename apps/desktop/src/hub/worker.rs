@@ -50,7 +50,8 @@ pub struct PeerCtx {
     pub rescan: Option<Arc<tokio::sync::Notify>>,
 }
 
-/// 启动同步后台任务。
+/// 启动同步后台任务，返回任务句柄（UI 侧监测它是否意外退出——
+/// 这个 worker 一死，预警/圆点就永远不更新且毫无声息，必须让老师看得见）。
 ///
 /// - `engine`：本地预警引擎（本机数据 + 同事同步来的数据一起算）；
 /// - `peers`：`None` = 单机模式（不组网）；
@@ -62,7 +63,7 @@ pub fn spawn_hub_worker(
     engine: LocalWarningEngine,
     peers: Option<PeerCtx>,
     subject: String,
-) {
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         // 作业 id → 班级 id 的缓存：UI 只给作业 id（保持 HubSyncItem 不变），
         // 班级由这里反查，免得每次同步都查库。
@@ -78,6 +79,10 @@ pub fn spawn_hub_worker(
             peers.as_ref().and_then(|c| c.rescan.clone());
         // 上一次报给 UI 的状态缓存（只在变化时发事件）。
         let mut slots = HealthSlots::default();
+        // 去抖的预警刷新：保存是**批量异步落库**的（db worker 逐条写），
+        // 收到 RefreshWarnings 就立刻算会与写入赛跑，读到的还是旧数据 →
+        // 圆点全灰、统计 0。推迟一小段等落库完成后一次刷。
+        let mut deferred_refresh: Option<(i32, tokio::time::Instant)> = None;
 
         let mut tick = interval(HEARTBEAT);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -105,7 +110,9 @@ pub fn spawn_hub_worker(
                             .await;
                         }
                         HubCommand::RefreshWarnings { class_id } => {
-                            refresh_class(&engine, &events, class_id, &pool).await;
+                            // 去抖：等 db worker 把批量保存落完库再算（REFRESH_DEBOUNCE）。
+                            deferred_refresh =
+                                Some((class_id, tokio::time::Instant::now() + REFRESH_DEBOUNCE));
                         }
                         HubCommand::AcknowledgeWarning { class_id, warning_id } => {
                             // P2P 没有中心权威，确认动作落在本机缓存，并广播给同事
@@ -189,10 +196,25 @@ pub fn spawn_hub_worker(
                     )
                     .await;
                 }
+                // 去抖的预警刷新到点：批量保存已落库，现在算出来的才是新数据。
+                _ = async {
+                    match deferred_refresh {
+                        Some((_, at)) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                }, if deferred_refresh.is_some() => {
+                    if let Some((class_id, _)) = deferred_refresh.take() {
+                        refresh_class(&engine, &events, class_id, &pool).await;
+                    }
+                }
             }
         }
-    });
+    })
 }
+
+/// `RefreshWarnings` 的去抖窗口：批量保存经 db worker 逐条落库（100 条也就
+/// 几十毫秒），窗口内重复的刷新请求合并成一次，且必然落在写入完成之后。
+const REFRESH_DEBOUNCE: Duration = Duration::from_millis(400);
 
 /// 跑一轮**通道 B（离线事件包）导入**并汇报给状态栏。
 ///

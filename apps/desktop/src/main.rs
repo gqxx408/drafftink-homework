@@ -26,6 +26,15 @@ use hw_tracker::{app, db, hub, p2p};
 
 #[tokio::main]
 async fn main() -> eframe::Result<()> {
+    // ── 0. 启动自检：一眼确认相对路径解析到了哪里 ──
+    // exe 搬家后最典型的问题就是"data 建到了别的目录"：这里把工作目录、
+    // 数据目录、数据库文件的绝对路径打出来，日志与肉眼都能直接核对。
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let data_dir_abs = cwd.join("./data");
+    println!("[boot] cwd      = {}", cwd.display());
+    println!("[boot] data_dir = {}", data_dir_abs.display());
+    println!("[boot] db_path  = {}", data_dir_abs.join("hw.db").display());
+
     // ── 1. 老师自己的账本 ──
     let pool = db::init_db().await.expect("数据库初始化失败");
 
@@ -55,6 +64,7 @@ async fn main() -> eframe::Result<()> {
         .as_ref()
         .map(|c| c.hub_mode)
         .unwrap_or(HubMode::P2P);
+    println!("[boot] mode     = {}（配置文件缺失/损坏时默认 P2P）", mode.as_str());
     // 学科沿用环境变量 HUB_SUBJECT（默认 Math）：hw.db 的 assignments.subject 一直是空串。
     let subject_str = std::env::var("HUB_SUBJECT").unwrap_or_else(|_| "Math".into());
     let subject = hub_core::Subject::from_str(&subject_str).unwrap_or(hub_core::Subject::Other);
@@ -136,7 +146,8 @@ async fn main() -> eframe::Result<()> {
         gate: Some(Arc::clone(&trusted)),
         rescan: Some(Arc::clone(&rescan)),
     });
-    hub::spawn_hub_worker(
+    // 返回任务句柄：界面侧监测它是否意外退出（退出 = 预警/圆点永远不更新）。
+    let hub_worker = hub::spawn_hub_worker(
         hub_rx_worker,
         hub_tx_app.clone(),
         pool.clone(),
@@ -209,6 +220,7 @@ async fn main() -> eframe::Result<()> {
                 hub_rx_app,
                 effective_mode,
                 config,
+                hub_worker,
             )))
         }),
     )
