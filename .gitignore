@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # ==================== Rust / Cargo ====================
 # 编译产物
 target/
@@ -65,3 +66,23 @@ Desktop.ini
 # ==================== 日志 ====================
 **/*.log
 **/logs/
+=======
+# Build and Release Folders
+bin-debug/
+bin-release/
+[Oo]bj/
+[Bb]in/
+
+# Other files and folders
+.settings/
+
+# Executables
+*.swf
+*.air
+*.ipa
+*.apk
+
+# Project files, i.e. `.project`, `.actionScriptProperties` and `.flexProperties`
+# should NOT be excluded as they contain compiler settings and other important
+# information for Eclipse / Flash Builder.
+>>>>>>> aca1403457df0934fff909696339e990a9742e38
