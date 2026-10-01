@@ -1,0 +1,33 @@
+[package]
+name = "desktop-tauri"
+version = "0.1.0"
+edition = "2021"
+description = "Tauri v2 壳：包裹 homework-core 门面，为 Vue3 只读网格提供后端命令"
+default-run = "desktop-tauri"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+# 强制 indexmap 1.x 打开 `std`（必须放在 build-dependencies，不能放 dependencies）：
+# schemars（Tauri 构建链路里的【构建期】依赖）用 `IndexMap<K,V>` 依赖 `S = RandomState`
+# 默认值，该默认值仅在 indexmap 的 `has_std` cfg 下存在。`has_std` 由 indexmap 的
+# build.rs 在 `std` 特性被启用（CARGO_FEATURE_STD 被设）时 emit；但 resolver = "2"
+# 下构建期依赖图的特性不会从普通依赖图继承，因此在普通依赖里开 std 救不了 schemars。
+# 把 std 开在【构建依赖】里，才能让构建图里 schemars 用的那份 indexmap 带上 std、
+# 直接 emit has_std，消除 "struct takes 3 generic arguments but 2 supplied"。
+indexmap = { version = "1", features = ["std"] }
+
+[dependencies]
+# Tauri v2 运行时（Windows 上自带 WebView2 运行时不额外打包 Chromium）。
+tauri = { version = "2", features = [] }
+# 阶段 0 抽出的 UI 无关内核（所有只读查询的业务逻辑都在 facade 里，本壳是薄封装）。
+homework-core = { workspace = true }
+anyhow = { workspace = true }
+# DTO 序列化（模型本身只 derive FromRow，展示契约单独定义于此，避免 blast radius）。
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+# 异步命令运行时（与 homework-core 的 tokio feature 并集，无版本冲突）。
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+# 连接池类型（SqlitePool）用于 State；feature 与 homework-core 并集。
+sqlx = { version = "0.7", features = ["sqlite", "runtime-tokio", "chrono"] }
+# xlsx 名单以 base64 字符串从前端传入，命令内解码为字节（offline 缓存 0.22.1）。
+base64 = "0.22"

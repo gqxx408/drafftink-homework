@@ -1,0 +1,241 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { login, register } from '@/api'
+import { store } from '@/store'
+
+type Mode = 'login' | 'register'
+
+const router = useRouter()
+const route = useRoute()
+
+/** 登录 / 注册 两个互斥形态：登录不需要填显示名，注册才需要。 */
+const mode = ref<Mode>('login')
+
+// 不预填任何值：留空由用户输入，提交前在 doLogin/doRegister 里校验。
+const username = ref('')
+const password = ref('')
+const displayName = ref('')
+const error = ref('')
+const busy = ref(false)
+
+onMounted(() => {
+  // 已登录则直接进班级页（避免停留在登录页）
+  if (store.currentUser) router.replace('/classes')
+})
+
+function switchTo(m: Mode) {
+  mode.value = m
+  error.value = ''
+}
+
+async function doLogin() {
+  error.value = ''
+  if (!username.value.trim() || !password.value) {
+    error.value = '请输入用户名和密码'
+    return
+  }
+  busy.value = true
+  try {
+    const u = await login(username.value.trim(), password.value)
+    store.currentUser = u
+    router.replace((route.query.redirect as string) || '/classes')
+  } catch (e) {
+    error.value = '登录失败：' + String(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function doRegister() {
+  error.value = ''
+  if (!username.value.trim() || !password.value) {
+    error.value = '请输入用户名和密码'
+    return
+  }
+  if (!displayName.value.trim()) {
+    error.value = '注册需要填写显示名'
+    return
+  }
+  busy.value = true
+  try {
+    const u = await register(
+      username.value.trim(),
+      password.value,
+      displayName.value.trim(),
+    )
+    store.currentUser = u
+    router.replace((route.query.redirect as string) || '/classes')
+  } catch (e) {
+    error.value = '注册失败：' + String(e)
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="login-wrap">
+    <div class="card">
+      <h1>drafftink 作业管理</h1>
+      <p class="sub">Rust · Axum · Tauri 全栈 · 教师登录入口</p>
+
+      <!-- 登录 / 注册 分形态：显示名只在注册时出现 -->
+      <div class="tabs">
+        <button class="tab" :class="{ on: mode === 'login' }" @click="switchTo('login')">
+          登录
+        </button>
+        <button class="tab" :class="{ on: mode === 'register' }" @click="switchTo('register')">
+          注册
+        </button>
+      </div>
+
+      <label class="field">
+        <span>用户名</span>
+        <input v-model="username" type="text" placeholder="用户名" autocomplete="username" />
+      </label>
+      <label class="field">
+        <span>密码</span>
+        <input
+          v-model="password"
+          type="password"
+          placeholder="密码"
+          autocomplete="current-password"
+        />
+      </label>
+      <label v-if="mode === 'register'" class="field">
+        <span>显示名</span>
+        <input v-model="displayName" type="text" placeholder="如：王老师" />
+      </label>
+
+      <p v-if="error" class="err">{{ error }}</p>
+
+      <div class="actions">
+        <button
+          v-if="mode === 'login'"
+          class="btn primary"
+          :disabled="busy"
+          @click="doLogin"
+        >
+          登录
+        </button>
+        <template v-else>
+          <button class="btn" :disabled="busy" @click="switchTo('login')">已有账号</button>
+          <button class="btn primary" :disabled="busy" @click="doRegister">
+            {{ busy ? '注册中…' : '注册并登录' }}
+          </button>
+        </template>
+      </div>
+
+      <p class="hint">
+        {{
+          mode === 'login'
+            ? '首次使用请先切到「注册」建账号，之后用同一用户名登录。'
+            : '注册成功后自动进入；显示名用于顶栏展示。'
+        }}
+      </p>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.login-wrap {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg, #0f1115);
+}
+.card {
+  width: 340px;
+  padding: 28px 24px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.25);
+}
+h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+}
+.sub {
+  margin: 6px 0 18px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 18px;
+  padding: 4px;
+  border-radius: 9px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+}
+.tab {
+  flex: 1;
+  padding: 7px 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.tab.on {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.field input {
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 14px;
+}
+.err {
+  color: #e5484d;
+  font-size: 13px;
+  margin: 0 0 10px;
+}
+.actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+.btn {
+  flex: 1;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 14px;
+}
+.btn.primary {
+  background: #4090ff;
+  border-color: #4090ff;
+  color: #fff;
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.hint {
+  margin: 14px 0 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+</style>
