@@ -89,7 +89,7 @@ async fn full_pipeline_and_security() -> Result<()> {
 
     // ========== A. 迁移建表 ==========
     banner("A. 数据库连通 + 执行迁移建表");
-    sqlx::migrate!("./migrations")
+    sqlx::migrate!("../../crates/homework-core/migrations")
         .run(&pool)
         .await
         .map_err(|e| fat("执行 ./migrations", e))?;

@@ -392,6 +392,7 @@ async fn smoke_full_chain_register_to_warnings() -> Result<()> {
                     score: score.map(str::to_string),
                     correction_status: corr.into(),
                     wrong_questions: None,
+                    grade_level: None,
                 },
                 "保存批改",
             )

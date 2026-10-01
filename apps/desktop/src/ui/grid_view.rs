@@ -29,6 +29,7 @@ struct StudentRow {
 struct GradeCell {
     status: String,          // 已交 / 未交 / 补交 / 免做 / 未录
     score: Option<String>,   // 成绩原样字符串（数字或等级）
+    grade_level: Option<String>, // 等第（优/良/及格/待及格），可为空
     correction_status: String,
 }
 
@@ -42,15 +43,21 @@ fn build_student_rows(cd: &ClassTabData) -> Vec<StudentRow> {
                 let key = (a.id, st.id);
                 // 未保存区优先，其次数据库已有，都没有就按空白格
                 let sub = cd.dirty_matrix.get(&key).or_else(|| cd.matrix.get(&key));
-                let (status, score, corr) = match sub {
-                    Some(s) => (s.status.clone(), s.score.clone(), s.correction_status.clone()),
-                    None => ("未录".to_string(), None, "无需订正".to_string()),
+                let (status, score, grade_level, corr) = match sub {
+                    Some(s) => (
+                        s.status.clone(),
+                        s.score.clone(),
+                        s.grade_level.clone(),
+                        s.correction_status.clone(),
+                    ),
+                    None => ("未录".to_string(), None, None, "无需订正".to_string()),
                 };
                 grades.insert(
                     a.id,
                     GradeCell {
                         status,
                         score,
+                        grade_level,
                         correction_status: corr,
                     },
                 );
@@ -74,8 +81,12 @@ fn build_student_rows(cd: &ClassTabData) -> Vec<StudentRow> {
 /// 两个班的撤销栈也互不干扰；重新打开标签时 `Default` 自动重置。
 #[derive(Debug, Clone, Default)]
 pub struct GridViewState {
-    /// 当前键盘聚焦单元格：(student_id, assignment_id, field)。
-    pub focus: Option<(i32, i32, CellField)>,
+    /// 当前选中格子：(student_id, assignment_id)。None = 焦点不在表格上。
+    pub focused_cell: Option<(i32, i32)>,
+    /// 两态模型：导航（格子选中、无控件激活）vs 编辑（单活动控件激活）。
+    pub mode: CellMode,
+    /// 活动字段：导航态下 Enter/F2 进入编辑的目标字段（Alt+数字/Alt+左右可切换）。
+    pub active_field: CellField,
     /// 选区锚点（矩形起点的行列索引；Shift+点击/方向键从这里扩展）。
     pub sel_anchor: Option<(usize, usize)>,
     /// 选区矩形：((min_row, min_col), (max_row, max_col))。
@@ -84,17 +95,38 @@ pub struct GridViewState {
     pub undo_stack: Vec<UndoBatch>,
     /// 重做栈（撤销后压入；产生新操作时清空）。
     pub redo_stack: Vec<UndoBatch>,
-    /// 下一帧要请求键盘焦点的控件（成绩框）：避免同帧 request_focus 冲突。
+    /// 下一帧要请求键盘焦点的编辑控件 (sid, aid, field)：进入编辑后由
+    /// `cell()` 消费并对编辑控件 `request_focus`（显式 `.id()`，不用焦点链）。
     pub pending_focus: Option<(i32, i32, CellField)>,
+    /// 是否“展开全部”手风琴：开启后每个单元格都渲染四行完整控件
+    /// （状态/成绩/等第/订正），关闭则只有聚焦格（或本就聚焦的行）展开。
+    /// 默认关闭——100 人班级下默认视图只渲染廉价 Label，聚焦格才重。
+    pub expand_all: bool,
 }
 
-/// 单元格内的字段：键盘流 Tab 在这三者间循环（状态 → 成绩 → 订正）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 键盘流两态模型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CellMode {
+    /// 导航态：格子选中、无控件激活——方向键/Tab 移动格子，打字进编辑。
+    #[default]
+    Navigating,
+    /// 编辑态：某字段的单一活动控件激活——按键全部服务编辑，不移动格子。
+    Editing(CellField),
+}
+
+/// 单元格内的字段（两态模型的活动字段）。
+///
+/// 顺序即手风琴展开后四行的视觉顺序（上→下）：状态 → 成绩 → 等第 → 订正。
+/// `field_step` / `field_by_digit` 的 ORDER 数组也按此顺序，务必保持一致。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum CellField {
     /// 提交状态（已交/未交/补交/免做）
+    #[default]
     Status,
     /// 成绩（A/B/C 或数字）
     Score,
+    /// 等第（优/良/及格/待及格）：与成绩相互独立，可分数自动推导也可老师手填
+    GradeLevel,
     /// 订正状态（无需/待订正/已订正/二次订正）
     Correction,
 }
@@ -104,6 +136,7 @@ impl CellField {
         match self {
             CellField::Status => "提交状态",
             CellField::Score => "成绩",
+            CellField::GradeLevel => "等第",
             CellField::Correction => "订正状态",
         }
     }
@@ -241,12 +274,321 @@ fn cycle_value(cur: &str, list: &[&str]) -> String {
     }
 }
 
+/// 反向循环（编辑态下拉 ↑ 用）。
+fn cycle_value_rev(cur: &str, list: &[&str]) -> String {
+    match list.iter().position(|v| *v == cur) {
+        Some(0) => list[list.len() - 1].to_string(),
+        Some(p) => list[p - 1].to_string(),
+        None => list[0].to_string(),
+    }
+}
+
 const STATUS_CYCLE: [&str; 4] = ["未交", "已交", "补交", "免做"];
 const STATUS_DIGITS: [&str; 4] = ["已交", "未交", "补交", "免做"];
 const CORR_CYCLE: [&str; 4] = ["无需订正", "待订正", "已订正", "二次订正"];
 
 /// 选区矩形：((min_row, min_col), (max_row, max_col)) 的类型别名。
 pub type SelectionRect = ((usize, usize), (usize, usize));
+
+/// Tab 字段循环（纯函数，可无头测试）：Status → Score → Correction → 右一格 Status。
+/// 返回 (新字段, 列位移)；0 = 留在本列，1 = 右移一格，-1 = 左移一格。
+/// 按键语义（从 egui 输入翻译而来，与具体按键绑定解耦）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GridKey {
+    Up,
+    Down,
+    Left,
+    Right,
+    Tab,
+    BackTab,
+    Enter,
+    F2,
+    Escape,
+    Delete,
+    Space,
+    /// 数字档位 1..=9（1-4 = 提交状态档位；Alt+1/2/3 = 进入对应字段编辑）
+    Digit(usize),
+    /// 可打印字符（Ctrl 组合键的 Key 翻译，如 Ctrl+A/Z/Y）
+    Char(char),
+    /// 文本输入事件（可能一帧合并多个字符，如快速敲 "85"）
+    Text(String),
+}
+
+/// 修饰键（无 egui 依赖的最小子集）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KeyMods {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+/// 按键决策结果：调用方按 variant 执行 UI 动作。
+#[derive(Debug, Clone, PartialEq)]
+pub enum KeyEffect {
+    /// 移动焦点格子（dr, dc）；已做边界检查，越界不会出现
+    Move { dr: isize, dc: isize },
+    /// Shift+方向：扩展矩形选区
+    ExtendSelection { dr: isize, dc: isize },
+    /// 进入编辑（字段, 预填文本——直接打字时带上当帧全部字符）
+    EnterEdit { field: CellField, prefill: Option<String> },
+    /// 直接设置提交状态（1-4 档位）
+    SetStatus(&'static str),
+    /// 空格循环提交状态
+    CycleStatus,
+    /// 清空本格三字段（Delete）
+    ClearCell,
+    /// 全表选中（Ctrl+A）
+    SelectAll,
+    Undo,
+    Redo,
+    /// 清除格子焦点与选区（Esc）
+    ExitFocus,
+    /// 编辑态：提交缓冲并移动（dr, dc），active_field 保持不变
+    SubmitMove { dr: isize, dc: isize },
+    /// 编辑态（下拉）：↑↓ 在选项间移动——不移动格子、不提交
+    CycleOption { delta: isize },
+    /// 编辑态：按键已被编辑控件消费（文本输入/光标移动/全选/文本撤销等）
+    Consumed,
+    /// 编辑态：取消编辑还原原值，回导航态（Esc）
+    CancelEdit,
+    /// 编辑态：切换活动字段并重进编辑（Alt+←/→/数字）——不离开编辑态，
+    /// 否则 Alt+→ 走一步就卡死，永远到不了订正（Bug 2 根因）
+    SwitchEdit { field: CellField },
+    /// 忽略
+    Ignored,
+}
+
+/// 字段循环顺序（Alt+←/→ 用）：Status → Score → GradeLevel → Correction → 回绕。
+///
+/// 用 `rem_euclid(4)` 而非 `%`，保证 Alt+← 在 Status 处也**闭合回绕**（不会卡死）。
+fn field_step(field: CellField, delta: isize) -> CellField {
+    const ORDER: [CellField; 4] = [
+        CellField::Status,
+        CellField::Score,
+        CellField::GradeLevel,
+        CellField::Correction,
+    ];
+    let i = ORDER.iter().position(|f| *f == field).unwrap_or(0) as isize;
+    ORDER[(i + delta).rem_euclid(4) as usize]
+}
+
+/// 字段档位（Alt+数字用）：1 = 状态，2 = 成绩，3 = 等第，4 = 订正。
+fn field_by_digit(n: usize) -> Option<CellField> {
+    [
+        CellField::Status,
+        CellField::Score,
+        CellField::GradeLevel,
+        CellField::Correction,
+    ]
+    .get(n.checked_sub(1)?)
+    .copied()
+}
+
+/// 按键决策（纯函数，无 egui 依赖）：两态模型的核心。
+///
+/// - `Navigating`：方向键/Tab 移动格子（Shift+方向扩展选区）；可打印字符进入
+///   成绩编辑并预填；空格循环提交状态；1-4 直接设状态；Enter/F2 进入活动字段
+///   编辑；Alt+数字/Alt+左右 切换活动字段并进入编辑；Delete 清格；Ctrl+A 全选。
+/// - `Editing(field)`：↑↓ 在下拉里移动选项、在输入框里移动光标（均不移动格子）；
+///   Enter/Tab = 提交 + 移动且 **active_field 保持不变**；Esc = 取消还原；
+///   其余字符/Ctrl+A/Ctrl+Z 全部视为文本编辑，由输入框自己消费。
+#[allow(clippy::too_many_arguments)]
+fn handle_key(
+    mode: &CellMode,
+    active_field: CellField,
+    key: GridKey,
+    mods: KeyMods,
+    row: usize,
+    col: usize,
+    n_rows: usize,
+    n_cols: usize,
+) -> KeyEffect {
+    match mode {
+        CellMode::Navigating => navigate_key(key, mods, active_field, row, col, n_rows, n_cols),
+        CellMode::Editing(field) => editing_key(*field, key, mods),
+    }
+}
+
+/// 导航态按键决策。
+fn navigate_key(
+    key: GridKey,
+    mods: KeyMods,
+    active_field: CellField,
+    row: usize,
+    col: usize,
+    n_rows: usize,
+    n_cols: usize,
+) -> KeyEffect {
+    // Ctrl 组合优先：A=全选，Z/Y=撤销重做；其余 Ctrl 组合忽略
+    if mods.ctrl {
+        return match key {
+            GridKey::Char('z') if mods.shift => KeyEffect::Redo,
+            GridKey::Char('z') => KeyEffect::Undo,
+            GridKey::Char('y') => KeyEffect::Redo,
+            GridKey::Char('a') => KeyEffect::SelectAll,
+            _ => KeyEffect::Ignored,
+        };
+    }
+    // Alt+数字（1/2/3/4）= 进入对应字段编辑；Alt+←/→ = 切换活动字段并进入编辑
+    if mods.alt {
+        return match key {
+            GridKey::Digit(n) => match field_by_digit(n) {
+                Some(f) => KeyEffect::EnterEdit { field: f, prefill: None },
+                None => KeyEffect::Ignored,
+            },
+            GridKey::Left => KeyEffect::EnterEdit {
+                field: field_step(active_field, -1),
+                prefill: None,
+            },
+            GridKey::Right => KeyEffect::EnterEdit {
+                field: field_step(active_field, 1),
+                prefill: None,
+            },
+            _ => KeyEffect::Ignored,
+        };
+    }
+    // 方向键 / Tab（Shift+方向 = 扩展选区）；越界不移动
+    let delta = match key {
+        GridKey::Up => Some((-1, 0)),
+        GridKey::Down => Some((1, 0)),
+        GridKey::Left => Some((0, -1)),
+        GridKey::Right => Some((0, 1)),
+        GridKey::Tab => Some((0, 1)),
+        GridKey::BackTab => Some((0, -1)),
+        _ => None,
+    };
+    if let Some((dr, dc)) = delta {
+        let (r2, c2) = (row as isize + dr, col as isize + dc);
+        if r2 < 0 || c2 < 0 || r2 >= n_rows as isize || c2 >= n_cols as isize {
+            return KeyEffect::Ignored;
+        }
+        return if mods.shift {
+            KeyEffect::ExtendSelection { dr, dc }
+        } else {
+            KeyEffect::Move { dr, dc }
+        };
+    }
+    match key {
+        GridKey::Enter | GridKey::F2 => KeyEffect::EnterEdit { field: active_field, prefill: None },
+        GridKey::Space => KeyEffect::CycleStatus,
+        GridKey::Digit(n) if (1..=4).contains(&n) => KeyEffect::SetStatus(STATUS_DIGITS[n - 1]),
+        // 5-9 兜底：某些后端不发 Text 事件时数字也能进成绩编辑
+        GridKey::Digit(n) if (5..=9).contains(&n) => KeyEffect::EnterEdit {
+            field: CellField::Score,
+            prefill: Some(char::from_digit(n as u32, 10).unwrap_or('0').to_string()),
+        },
+        // 直接打字：仅纯数字进成绩编辑（egui 快速敲字会合并成一帧一个 Text 事件）。
+        // 限定数字而非 is_ascii_graphic：成绩只能是数字；字母/拼音/符号/中文都没有意义，
+        // 且会触发 IME 拼音被当成字面量预填的「拼音重复」问题——已由 handle_grid_keys
+        // 收集端先行拦截，这里再收紧一层做双保险。
+        GridKey::Text(s) if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) => {
+            KeyEffect::EnterEdit { field: CellField::Score, prefill: Some(s) }
+        }
+        GridKey::Delete => KeyEffect::ClearCell,
+        GridKey::Escape => KeyEffect::ExitFocus,
+        _ => KeyEffect::Ignored,
+    }
+}
+
+/// 编辑态按键决策：方向键/Enter/Tab 全部服务编辑，绝不移动格子（除非提交伴随移动）。
+fn editing_key(field: CellField, key: GridKey, mods: KeyMods) -> KeyEffect {
+    match key {
+        GridKey::Escape => KeyEffect::CancelEdit,
+        // Alt+←/→/数字：编辑态内直接切换活动字段（循环闭合，不经过导航态）
+        GridKey::Left if mods.alt => KeyEffect::SwitchEdit { field: field_step(field, -1) },
+        GridKey::Right if mods.alt => KeyEffect::SwitchEdit { field: field_step(field, 1) },
+        GridKey::Digit(n) if mods.alt => match field_by_digit(n) {
+            Some(f) => KeyEffect::SwitchEdit { field: f },
+            None => KeyEffect::Consumed,
+        },
+        GridKey::Enter => KeyEffect::SubmitMove { dr: 1, dc: 0 },
+        GridKey::Tab if !mods.shift => KeyEffect::SubmitMove { dr: 0, dc: 1 },
+        GridKey::Tab => KeyEffect::SubmitMove { dr: 0, dc: -1 },
+        GridKey::BackTab => KeyEffect::SubmitMove { dr: 0, dc: -1 },
+        // ↑↓：下拉 = 移动选项；输入框 = 光标移动——均不移动格子
+        GridKey::Up => {
+            if matches!(field, CellField::Status | CellField::Correction) {
+                KeyEffect::CycleOption { delta: -1 }
+            } else {
+                KeyEffect::Consumed
+            }
+        }
+        GridKey::Down => {
+            if matches!(field, CellField::Status | CellField::Correction) {
+                KeyEffect::CycleOption { delta: 1 }
+            } else {
+                KeyEffect::Consumed
+            }
+        }
+        // ←→ 光标、字符输入、空格、Delete、Ctrl+A/Ctrl+Z（文本全选/撤销）：
+        // 全部是文本编辑语义，由输入框自己消费
+        GridKey::Left | GridKey::Right => KeyEffect::Consumed,
+        GridKey::Char(_) | GridKey::Text(_) | GridKey::Digit(_) | GridKey::Space
+        | GridKey::Delete => KeyEffect::Consumed,
+        GridKey::F2 => KeyEffect::Ignored,
+    }
+}
+
+/// 编辑缓冲的初始值：未保存区优先，其次数据库行，最后按字段给默认。
+fn current_field_value(cd: &ClassTabData, key: (i32, i32), field: CellField) -> String {
+    let sub = cell_of(cd, key);
+    match field {
+        CellField::Score => sub.and_then(|s| s.score.clone()).unwrap_or_default(),
+        CellField::Status => sub.map(|s| s.status.clone()).unwrap_or_else(|| "未录".into()),
+        CellField::GradeLevel => {
+            sub.and_then(|s| s.grade_level.clone()).unwrap_or_default()
+        }
+        CellField::Correction => sub
+            .map(|s| s.correction_status.clone())
+            .unwrap_or_else(|| "无需订正".into()),
+    }
+}
+
+/// 编辑态提交：把缓冲写进未保存区（与基线不同才写），然后把焦点移到目标格。
+/// active_field / 编辑态保持不变——"85 Enter 92 Enter" 连续打分流水线的前提。
+/// `target_*` 为 None（到头了）时原地不动，仍保持编辑态。
+fn submit_and_move(
+    cd: &mut ClassTabData,
+    key: (i32, i32),
+    field: CellField,
+    target_cell: Option<(i32, i32)>,
+    target_pos: Option<(usize, usize)>,
+) {
+    let buf_key = (key.1, key.0, field); // 统一键序：(学号, 作业号, 字段)
+    let buf = cd.edit_bufs.get(&buf_key).cloned().unwrap_or_default();
+    let baseline = current_field_value(cd, key, field);
+    if buf != baseline {
+        let b = buf.clone();
+        // 阈值先拷出来：提交闭包会长期借用 cd，不能再从闭包里读 cd.grade_thresholds
+        let th = cd.grade_thresholds;
+        commit_cell(cd, key, "键盘流编辑", |sub| match field {
+            CellField::Score => {
+                sub.score = if b.is_empty() { None } else { Some(b) };
+                auto_submitted_when_scored(sub);
+                // 录分数时按配置阈值自动推导等第——仅当当前等第为空，
+                // 绝不覆盖老师手填值（哪怕老师填的跟推导不一致）。
+                if sub.grade_level.is_none() {
+                    sub.grade_level = derive_grade_from_score(sub.score.as_deref(), &th);
+                }
+            }
+            CellField::GradeLevel => {
+                sub.grade_level = if b.is_empty() { None } else { Some(b) };
+            }
+            CellField::Status => sub.status = b,
+            CellField::Correction => sub.correction_status = b,
+        });
+    }
+    cd.edit_bufs.remove(&buf_key); // 该字段的缓冲用完即弃
+    if let (Some(cell), Some(pos)) = (target_cell, target_pos) {
+        cd.grid_state.focused_cell = Some(cell);
+        cd.grid_state.sel_anchor = Some(pos);
+        cd.grid_state.pending_focus = Some((cell.0, cell.1, field));
+        cd.grid_state.mode = CellMode::Editing(field);
+        // 预填新格同字段缓冲（基线），避免空框；仅当该字段缓冲尚不存在才填
+        let cur = current_field_value(cd, (cell.1, cell.0), field);
+        cd.edit_bufs.entry((cell.0, cell.1, field)).or_insert(cur);
+    }
+}
 
 /// 选区矩形是否覆盖 (r, c)。
 fn in_selection(sel: &Option<SelectionRect>, r: usize, c: usize) -> bool {
@@ -256,17 +598,22 @@ fn in_selection(sel: &Option<SelectionRect>, r: usize, c: usize) -> bool {
     }
 }
 
-/// 键盘流录入：在渲染表格前统一处理按键。
-///
-/// **不吞键的前提**（任务书 §10）：下拉展开（popup 打开）或任何控件（成绩框）持有
-/// 键盘焦点时，按键全部交给它们；这里只处理"网格空闲"状态的按键。
-/// 本机成绩框的 Enter/↑/↓ 在 `cell()` 里就地处理（它自己有焦点）。
-fn handle_grid_keys(ctx: &egui::Context, cd: &mut ClassTabData, status_message: &mut String) {
-    let popup_open = ctx.memory(|m| m.any_popup_open());
-    let widget_focused = ctx.memory(|m| m.focused()).is_some();
-    if popup_open || widget_focused {
-        return;
+/// 数字键位 1-4 → egui 按键。
+fn num_key(n: usize) -> egui::Key {
+    match n {
+        1 => egui::Key::Num1,
+        2 => egui::Key::Num2,
+        3 => egui::Key::Num3,
+        _ => egui::Key::Num4,
     }
+}
+
+/// 键盘流唯一入口：导航态与编辑态的按键**都在这里统一处理**（两态模型）。
+///
+/// 每帧在渲染前调用一次——`cell()` 只负责按状态渲染控件，不再处理任何按键。
+/// 这样彻底避免了旧版「在每格预渲染里处理 Enter/Tab」导致的同帧多格竞态
+/// （连跳两格 / 被提前消费），也正是修复 "Tab 跳不进输入框 / 方向键被抢" 的根治点。
+fn handle_grid_keys(ctx: &egui::Context, cd: &mut ClassTabData, status_message: &mut String) {
     let sids: Vec<i32> = cd.students.iter().map(|s| s.id).collect();
     let aids: Vec<i32> = sorted_assignments(cd).iter().map(|a| a.id).collect();
     let (nr, nc) = (sids.len(), aids.len());
@@ -274,188 +621,328 @@ fn handle_grid_keys(ctx: &egui::Context, cd: &mut ClassTabData, status_message: 
         return;
     }
 
-    ctx.input(|i| {
-        let mods = i.modifiers;
+    // 下拉弹窗展开：按键归弹窗自身处理（↑↓/Enter 在弹窗内移动/确认）。
+    if ctx.memory(|m| m.any_popup_open()) {
+        return;
+    }
 
-        // ---- 撤销 / 重做（无需焦点也可用）----
-        if mods.ctrl && i.key_pressed(egui::Key::Z) {
-            if mods.shift {
+    // 无格子焦点：仅撤销/重做仍可用
+    let Some((sid, aid)) = cd.grid_state.focused_cell else {
+        ctx.input_mut(|i| {
+            let ctrl = i.modifiers.ctrl;
+            if ctrl && i.key_pressed(egui::Key::Z) {
+                if i.modifiers.shift {
+                    redo_once(cd, status_message);
+                } else {
+                    undo_once(cd, status_message);
+                }
+            }
+            if ctrl && i.key_pressed(egui::Key::Y) {
                 redo_once(cd, status_message);
-            } else {
-                undo_once(cd, status_message);
             }
-            return;
-        }
-        if mods.ctrl && i.key_pressed(egui::Key::Y) {
-            redo_once(cd, status_message);
-            return;
-        }
+        });
+        return;
+    };
+    let Some(ri) = sids.iter().position(|&x| x == sid) else {
+        return;
+    };
+    let Some(ci) = aids.iter().position(|&x| x == aid) else {
+        return;
+    };
 
-        // 注意：这里不长期持有 &mut grid_state——下面多处要调 batch_edit(cd,..)，
-        // NLL 下 &mut gs 活到它的最后一次使用，会把整个函数区间都占住（E0499）。
-        // 所以一律直接写 cd.grid_state.xxx，借用随语句即用即还。
-
-        // ---- Esc：清焦点与选区 ----
-        if i.key_pressed(egui::Key::Escape) {
-            if cd.grid_state.focus.is_some() || cd.grid_state.selection.is_some() {
-                cd.grid_state.focus = None;
-                cd.grid_state.selection = None;
-                cd.grid_state.sel_anchor = None;
-                cd.grid_state.pending_focus = None;
+    // 翻译 egui 输入 → GridKey（每帧只取第一个命中的键；修饰键走 RawInput.modifiers）
+    let (key, mods) = ctx.input_mut(|i| {
+        let mods = KeyMods {
+            ctrl: i.modifiers.ctrl,
+            shift: i.modifiers.shift,
+            alt: i.modifiers.alt,
+        };
+        // 优先级 1：只拦 1-4（状态档位）。⚠️ 5-9/0 必须放行给文本事件——
+        // 此前把 5-9 也翻成 Digit 却没人接，敲 "85" 全被吞，成绩永远进不了编辑。
+        for n in 1..=4usize {
+            if i.key_pressed(num_key(n)) {
+                return (Some(GridKey::Digit(n)), mods);
             }
-            return;
         }
+        // 优先级 2：功能键与方向键
+        let funcs = [
+            (egui::Key::Enter, GridKey::Enter),
+            (egui::Key::F2, GridKey::F2),
+            (egui::Key::Escape, GridKey::Escape),
+            (egui::Key::Delete, GridKey::Delete),
+            (egui::Key::Space, GridKey::Space),
+            (egui::Key::ArrowUp, GridKey::Up),
+            (egui::Key::ArrowDown, GridKey::Down),
+            (egui::Key::ArrowLeft, GridKey::Left),
+            (egui::Key::ArrowRight, GridKey::Right),
+            (
+                egui::Key::Tab,
+                if mods.shift { GridKey::BackTab } else { GridKey::Tab },
+            ),
+        ];
+        if let Some((_, gk)) = funcs.into_iter().find(|(k, _)| i.key_pressed(*k)) {
+            return (Some(gk), mods);
+        }
+        // 优先级 3：Ctrl 组合（A/Z/Y；普通字母走下面的文本事件）
+        if mods.ctrl {
+            for (k, gk) in [
+                (egui::Key::A, GridKey::Char('a')),
+                (egui::Key::Z, GridKey::Char('z')),
+                (egui::Key::Y, GridKey::Char('y')),
+            ] {
+                if i.key_pressed(k) {
+                    return (Some(gk), mods);
+                }
+            }
+            return (None, mods);
+        }
+        // 优先级 4：可打印字符（收集当帧全部文本事件——快速敲字会合并进同一帧）
+        //
+        // ⚠️ IME 安全护栏（修复「输入法切换词时拼音不断重复」）：
+        // 本帧一旦出现任意 IME 合成事件（启用/预编辑/提交/禁用），说明老师正在用中文
+        // 输入法，此时自定义键盘流必须整体让位——所有按键都交给「当前已聚焦的 TextEdit」
+        // 独占处理。否则拼音/候选会被当成字面量捕获并预填进成绩格，与 TextEdit 自身的
+        // IME 处理叠加，造成「拼音不断重复」（并会串到同视图内其它 TextEdit）。
+        if i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))) {
+            return (None, mods);
+        }
+        let typed: String = i
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::Text(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
+        // 仅允许纯数字进入成绩编辑预填：成绩本就是数字；
+        // 放宽成 is_ascii_graphic 会让 IME 拼音字母在未聚焦文本框时被捕获并预填成绩，
+        // 正是「拼音重复」的根因。字母/符号/中文一律忽略（进编辑态后用 TextEdit 正常输入）。
+        let typed: String = typed.chars().filter(|c| c.is_ascii_digit()).collect();
+        if !typed.is_empty() {
+            return (Some(GridKey::Text(typed)), mods);
+        }
+        (None, mods)
+    });
+    let Some(key) = key else { return };
 
-        // ---- Ctrl+A：全表选中 ----
-        if mods.ctrl && i.key_pressed(egui::Key::A) {
+    // 两态分支：导航态走导航决策，编辑态走编辑决策。
+    // 两者共用同一套翻译与纯函数，区别只在「效果如何落地」。
+    match &cd.grid_state.mode {
+        CellMode::Navigating => {
+            let effect = handle_key(
+                &CellMode::Navigating,
+                cd.grid_state.active_field,
+                key,
+                mods,
+                ri,
+                ci,
+                nr,
+                nc,
+            );
+            apply_nav_effect(cd, effect, (sid, aid), (ri, ci), &sids, &aids, status_message);
+        }
+        CellMode::Editing(field) => {
+            let effect = handle_key(
+                &CellMode::Editing(*field),
+                *field,
+                key,
+                mods,
+                ri,
+                ci,
+                nr,
+                nc,
+            );
+            apply_edit_effect(ctx, cd, effect, (sid, aid), (ri, ci), &sids, &aids);
+        }
+    }
+}
+
+/// 执行导航态决策（[`handle_key`] 的 Navigating 分支）。
+fn apply_nav_effect(
+    cd: &mut ClassTabData,
+    effect: KeyEffect,
+    cell: (i32, i32),
+    pos: (usize, usize),
+    sids: &[i32],
+    aids: &[i32],
+    status_message: &mut String,
+) {
+    let (sid, aid) = cell;
+    let (row, col) = pos;
+    let (nr, nc) = (sids.len(), aids.len());
+    // 不长期持有 &mut cd.grid_state——EnterEdit 分支要读 cd（current_field_value），
+    // NLL 下长借用会把整个 match 区间占住。一律随用随还。
+    match effect {
+        KeyEffect::Move { dr, dc } => {
+            let (r2, c2) = ((row as isize + dr) as usize, (col as isize + dc) as usize);
+            cd.grid_state.focused_cell = Some((sids[r2], aids[c2]));
+            cd.grid_state.sel_anchor = Some((r2, c2));
+            cd.grid_state.selection = None;
+        }
+        KeyEffect::ExtendSelection { dr, dc } => {
+            let (r2, c2) = ((row as isize + dr) as usize, (col as isize + dc) as usize);
+            let a = cd.grid_state.sel_anchor.unwrap_or(pos);
+            cd.grid_state.selection = Some((
+                (a.0.min(r2), a.1.min(c2)),
+                (a.0.max(r2), a.1.max(c2)),
+            ));
+        }
+        KeyEffect::EnterEdit { field, prefill } => {
+            let cur = current_field_value(cd, (aid, sid), field);
+            let buf = prefill.map(|c| c.to_string()).unwrap_or(cur);
+            cd.edit_bufs.insert((sid, aid, field), buf);
+            cd.grid_state.mode = CellMode::Editing(field);
+            cd.grid_state.active_field = field;
+            cd.grid_state.pending_focus = Some((sid, aid, field));
+            *status_message = format!("编辑中：{}", field.label());
+        }
+        KeyEffect::SetStatus(v) => {
+            let n = batch_edit(cd, &[(aid, sid)], "键盘标记状态", |s, _| s.status = v.to_string());
+            *status_message = format!("已标记 {n} 个单元格（未保存）");
+        }
+        KeyEffect::CycleStatus => {
+            let cur = cell_of(cd, (aid, sid))
+                .map(|s| s.status.clone())
+                .unwrap_or_default();
+            let v = cycle_value(&cur, &STATUS_CYCLE);
+            let n = batch_edit(cd, &[(aid, sid)], "键盘循环状态", |s, _| s.status = v.clone());
+            *status_message = format!("已标记 {n} 个单元格（未保存）");
+        }
+        KeyEffect::ClearCell => {
+            batch_edit(cd, &[(aid, sid)], "清空本格", |s, _| {
+                s.status = "未录".to_string();
+                s.score = None;
+                s.grade_level = None;
+                s.correction_status = "无需订正".to_string();
+            });
+            *status_message = "已清空本格（未保存）".to_string();
+        }
+        KeyEffect::SelectAll => {
             cd.grid_state.sel_anchor = Some((0, 0));
             cd.grid_state.selection = Some(((0, 0), (nr - 1, nc - 1)));
             *status_message = format!("已选 {nr}×{nc} 个单元格");
-            return;
         }
-
-        let Some((sid, aid, field)) = cd.grid_state.focus else {
-            return;
-        };
-        let Some(ri) = sids.iter().position(|&x| x == sid) else {
-            return;
-        };
-        let Some(ci) = aids.iter().position(|&x| x == aid) else {
-            return;
-        };
-        let key = (aid, sid);
-
-        // ---- 数字 1-4 直接设值 / Space 循环（状态与订正两个字段生效）----
-        if !mods.any() {
-            let digit = [
-                egui::Key::Num1,
-                egui::Key::Num2,
-                egui::Key::Num3,
-                egui::Key::Num4,
-            ]
-            .iter()
-            .position(|k| i.key_pressed(*k))
-            .map(|p| p + 1);
-            if let Some(n) = digit {
-                match field {
-                    CellField::Status => {
-                        let v = STATUS_DIGITS[n - 1].to_string();
-                        let n_cells = batch_edit(cd, &[key], "键盘标记状态", |s, _| {
-                            s.status = v.clone();
-                        });
-                        *status_message = format!("已标记 {n_cells} 个单元格（未保存）");
-                        return;
-                    }
-                    CellField::Correction => {
-                        let v = CORR_CYCLE[n - 1].to_string();
-                        let n_cells = batch_edit(cd, &[key], "键盘标记订正", |s, _| {
-                            s.correction_status = v.clone();
-                        });
-                        *status_message = format!("已标记 {n_cells} 个单元格（未保存）");
-                        return;
-                    }
-                    CellField::Score => {}
-                }
-            }
-            if i.key_pressed(egui::Key::Space) {
-                match field {
-                    CellField::Status => {
-                        let cur = cell_of(cd, key).map(|s| s.status.clone()).unwrap_or_default();
-                        let v = cycle_value(&cur, &STATUS_CYCLE);
-                        let label = v.clone();
-                        let n_cells = batch_edit(cd, &[key], "键盘循环状态", |s, _| {
-                            s.status = label.clone();
-                        });
-                        *status_message = format!("已标记 {n_cells} 个单元格（未保存）");
-                        return;
-                    }
-                    CellField::Correction => {
-                        let cur = cell_of(cd, key)
-                            .map(|s| s.correction_status.clone())
-                            .unwrap_or_default();
-                        let v = cycle_value(&cur, &CORR_CYCLE);
-                        let label = v.clone();
-                        let n_cells = batch_edit(cd, &[key], "键盘循环订正", |s, _| {
-                            s.correction_status = label.clone();
-                        });
-                        *status_message = format!("已标记 {n_cells} 个单元格（未保存）");
-                        return;
-                    }
-                    CellField::Score => {}
-                }
-            }
-        }
-
-        // ---- 方向键：移动焦点；Shift+方向键：扩展选区 ----
-        let moved = if i.key_pressed(egui::Key::ArrowUp) {
-            ri.checked_sub(1).map(|r| (r, ci))
-        } else if i.key_pressed(egui::Key::ArrowDown) {
-            (ri + 1 < nr).then_some((ri + 1, ci))
-        } else if i.key_pressed(egui::Key::ArrowLeft) {
-            ci.checked_sub(1).map(|c| (ri, c))
-        } else if i.key_pressed(egui::Key::ArrowRight) {
-            (ci + 1 < nc).then_some((ri, ci + 1))
-        } else {
-            None
-        };
-        if let Some((r2, c2)) = moved {
-            if mods.shift {
-                let a = cd.grid_state.sel_anchor.unwrap_or((ri, ci));
-                cd.grid_state.selection = Some((
-                    (a.0.min(r2), a.1.min(c2)),
-                    (a.0.max(r2), a.1.max(c2)),
-                ));
-            } else {
-                cd.grid_state.focus = Some((sids[r2], aids[c2], field));
-                cd.grid_state.sel_anchor = Some((r2, c2));
-                cd.grid_state.selection = None;
-                if field == CellField::Score {
-                    cd.grid_state.pending_focus = cd.grid_state.focus;
-                }
-            }
-            return;
-        }
-
-        // ---- Tab / Shift+Tab：字段循环（状态 → 成绩 → 订正 → 右一格状态）----
-        if i.key_pressed(egui::Key::Tab) {
-            let (nf, dc) = if mods.shift {
-                match field {
-                    CellField::Status => (CellField::Correction, -1isize),
-                    CellField::Score => (CellField::Status, 0),
-                    CellField::Correction => (CellField::Score, 0),
-                }
-            } else {
-                match field {
-                    CellField::Status => (CellField::Score, 0),
-                    CellField::Score => (CellField::Correction, 0),
-                    CellField::Correction => (CellField::Status, 1),
-                }
-            };
-            let c2 = (ci as isize + dc).clamp(0, nc as isize - 1) as usize;
-            if dc != 0 && c2 == ci {
-                return; // 到头停住
-            }
-            cd.grid_state.focus = Some((sid, aids[c2], nf));
-            if nf == CellField::Score {
-                cd.grid_state.pending_focus = cd.grid_state.focus;
-            }
-            return;
-        }
-
-        // ---- Enter：提交当前值并移到下一行同列的第一个字段 ----
-        // （闭包最后一个分支，后面没有别的按键要处理，不必显式 return。）
-        if i.key_pressed(egui::Key::Enter) && ri + 1 < nr {
-            cd.grid_state.focus = Some((sids[ri + 1], aid, CellField::Status));
-            cd.grid_state.sel_anchor = Some((ri + 1, ci));
+        KeyEffect::Undo => undo_once(cd, status_message),
+        KeyEffect::Redo => redo_once(cd, status_message),
+        KeyEffect::ExitFocus => {
+            cd.grid_state.focused_cell = None;
             cd.grid_state.selection = None;
+            cd.grid_state.sel_anchor = None;
         }
-    });
+        // 编辑态效果不会出现在导航态；忽略即无事发生
+        _ => {}
+    }
 }
 
-/// 状态栏提示：聚焦了哪一格 / 选了多少格。
+/// 执行编辑态决策（[`handle_key`] 的 Editing 分支）。
+///
+/// 设计要点：编辑态按键**只在 handle_grid_keys 里统一处理一次**（每帧一次），
+/// 不在 cell() 每格预渲染里处理——后者会因同帧多格渲染顺序导致 Enter 竞态
+/// （第一次 Enter 能捕获，焦点移到下一格后同一帧内下一格又读到同一个 Enter
+/// 形成连跳，或反之被提前消费）。cell() 只负责按状态渲染控件。
+fn apply_edit_effect(
+    ctx: &egui::Context,
+    cd: &mut ClassTabData,
+    effect: KeyEffect,
+    cell: (i32, i32),
+    pos: (usize, usize),
+    sids: &[i32],
+    aids: &[i32],
+) {
+    let (sid, aid) = cell;
+    let (row, col) = pos;
+    let (nr, nc) = (sids.len(), aids.len());
+    let field = match &cd.grid_state.mode {
+        CellMode::Editing(f) => *f,
+        CellMode::Navigating => return,
+    };
+    match effect {
+        // 提交缓冲 + 移动（Enter=下移 / Tab=右移 / Shift+Tab=左移），active_field 不变
+        KeyEffect::SubmitMove { dr, dc } => {
+            let (r2, c2) = ((row as isize + dr) as usize, (col as isize + dc) as usize);
+            let (t_cell, t_pos) = if r2 < nr && c2 < nc {
+                (Some((sids[r2], aids[c2])), Some((r2, c2)))
+            } else {
+                (None, None)
+            };
+            let moved = t_cell.is_some();
+            submit_and_move(cd, (aid, sid), field, t_cell, t_pos);
+            // 越界（末行/末列）：提交已发生但焦点不能移动——原地保持编辑态，
+            // 缓冲回填为已提交值（避免空框把刚录入的内容显成空白）。
+            if !moved {
+                let committed = current_field_value(cd, (aid, sid), field);
+                cd.edit_bufs.entry((sid, aid, field)).or_insert(committed);
+            }
+        }
+        // Esc：取消编辑还原原值（丢弃缓冲），回导航态
+        KeyEffect::CancelEdit => {
+            cd.edit_bufs.remove(&(sid, aid, field));
+            cd.grid_state.mode = CellMode::Navigating;
+            cd.grid_state.pending_focus = None;
+        }
+        // Alt+←/→/数字：编辑态内直接切换活动字段（循环闭合）
+        KeyEffect::SwitchEdit { field: nf } => {
+            let cur = current_field_value(cd, (aid, sid), nf);
+            cd.edit_bufs.entry((sid, aid, nf)).or_insert(cur);
+            cd.grid_state.mode = CellMode::Editing(nf);
+            cd.grid_state.active_field = nf;
+            cd.grid_state.pending_focus = Some((sid, aid, nf));
+        }
+        // 下拉字段的 ↑↓：在选项间移动缓冲（不移动格子、不提交，待 Enter/Tab 确认）
+        KeyEffect::CycleOption { delta } => {
+            let list: &[&str] = match field {
+                CellField::Status => &STATUS_CYCLE,
+                _ => &CORR_CYCLE,
+            };
+            let buf_key = (sid, aid, field);
+            let buf = cd
+                .edit_bufs
+                .get(&buf_key)
+                .cloned()
+                .unwrap_or_else(|| current_field_value(cd, (aid, sid), field));
+            let v = if delta < 0 {
+                cycle_value_rev(&buf, list)
+            } else {
+                cycle_value(&buf, list)
+            };
+            cd.edit_bufs.insert(buf_key, v);
+        }
+        // 以下为「交给编辑控件自己消费」的键，这里不做任何事：
+        // Consumed（文本输入 / 光标 / Ctrl+A / Ctrl+Z 等）、Ignored（F2 等）
+        _ => {}
+    }
+    // 消费编辑态「拥有」的键，避免底层 TextEdit / ComboBox 再对同一事件反应：
+    // 文本框的光标键（←→/↑↓ in Score）与文本输入（Char/Text）不在此消费，
+    // 交由控件自然处理。只有 SubmitMove/CancelEdit/CycleOption/SwitchEdit 对应的
+    // 键需要消费。
+    match effect {
+        KeyEffect::SubmitMove { .. } => {
+            ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Tab);
+                i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab);
+            });
+        }
+        KeyEffect::CancelEdit => {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        }
+        KeyEffect::CycleOption { delta } => {
+            ctx.input_mut(|i| {
+                if delta < 0 {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+                } else {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+/// 状态栏提示：导航态/编辑态 · 当前格子与字段（两态模型的可视化）。
 fn focus_hint(cd: &ClassTabData) -> String {
     let gs = &cd.grid_state;
-    if let Some((sid, aid, field)) = gs.focus {
+    if let Some((sid, aid)) = gs.focused_cell {
         let name = cd
             .students
             .iter()
@@ -468,20 +955,21 @@ fn focus_hint(cd: &ClassTabData) -> String {
             .find(|a| a.id == aid)
             .map(|a| a.date.clone())
             .unwrap_or_default();
-        return format!("聚焦：{name} / {date} / {}", field.label());
+        return match gs.mode {
+            CellMode::Editing(f) => {
+                format!("编辑态 · {name} / {date} · {}", f.label())
+            }
+            CellMode::Navigating => {
+                format!("导航态 · {name} / {date} · 字段：{}", gs.active_field.label())
+            }
+        };
     }
     if let Some(((r0, c0), (r1, c1))) = gs.selection {
-        return format!(
-            "已选 {}×{} 个单元格",
-            r1 - r0 + 1,
-            c1 - c0 + 1
-        );
+        return format!("已选 {}×{} 个单元格", r1 - r0 + 1, c1 - c0 + 1);
     }
     String::new()
 }
 
-/// 班级视图的整体渲染：左侧固定列 + 右侧滚动表格。
-/// 只依赖某个班级标签自己的数据（`class_data`），不碰全局，所以标签之间互不干扰。
 pub fn show_class_view(
     ctx: &egui::Context,
     class_data: &mut ClassTabData,
@@ -519,6 +1007,8 @@ pub fn show_class_view(
             save_all_button(ui, class_data, db_tx, hub_tx, status_message);
             ui.separator();
             ui.toggle_value(&mut class_data.show_correction_panel, "📋 订正追踪");
+            ui.separator();
+            ui.toggle_value(&mut class_data.grid_state.expand_all, "📂 展开全部");
             ui.separator();
             // 手动刷新预警：让后台重拉这个班的中枢预警并重上色
             if ui.button("🔄 刷新预警").clicked() {
@@ -676,6 +1166,27 @@ const COL_W: f32 = 128.0;  // 每次作业的成绩列
 const ROW_H: f32 = 58.0;
 /// 表头高三行：日期行 + 类型标签/标题首行 + 标题折行（最长两行，超出裁剪）。
 const HDR_H: f32 = 64.0;
+/// 手风琴展开时单格高度：四行字段 × ~24pt + 内边距（≥22pt/行，整格≈100pt）。
+const EXPANDED_ROW_H: f32 = 104.0;
+/// 手风琴展开后四行的字段顺序（上→下），必须与 `cell()` 渲染顺序、`field_step`
+/// 的 ORDER、**以及** `grid_table` 点击分段命中（按 y 落点取第几行）三者完全一致。
+const FIELD_ORDER: [CellField; 4] = [
+    CellField::Status,
+    CellField::Score,
+    CellField::GradeLevel,
+    CellField::Correction,
+];
+
+/// 格子背景专用 sense：可点击但**不参与 egui 键盘焦点**。
+///
+/// 若用 `Sense::click()`（focusable=true），点击格子时 egui 会把键盘焦点给背景块，
+/// 此后 `handle_grid_keys` 的 `widget_focused` 守卫永远短路——Tab/Enter 等键盘流全灭。
+/// 键盘焦点只属于状态/成绩/订正三个真控件（见 `cell`）。
+const CELL_BG_SENSE: egui::Sense = egui::Sense {
+    click: true,
+    drag: false,
+    focusable: false,
+};
 
 /// “整体一张表、统一滚动”的纵向成绩表本体。
 ///
@@ -754,7 +1265,7 @@ fn grid_table(
                     let resp = ui.interact(
                         rect,
                         egui::Id::new(("hdr", a.id)),
-                        egui::Sense::click(),
+                        CELL_BG_SENSE,
                     );
                     resp.context_menu(|ui| column_menu(ui, a.id, students, &mut pending));
                 }
@@ -771,9 +1282,17 @@ fn grid_table(
         .show(ui, |ui| {
             for (row_idx, st) in students.iter().enumerate() {
                 let bg = row_bg(row_idx);
+                // 本行是否展开：聚焦格所在行，或全局 expand_all
+                let row_expanded = class_data.grid_state.expand_all
+                    || class_data
+                        .grid_state
+                        .focused_cell
+                        .map(|(s, _)| s)
+                        == Some(st.student_id);
+                let cell_h = if row_expanded { EXPANDED_ROW_H } else { ROW_H };
                 ui.horizontal(|ui| {
                     // 左侧姓名列：学生姓名 + 预警圆点（点击展开详情）
-                    data_cell(ui, ("name", st.student_id), NAME_W, bg, |ui| {
+                    data_cell(ui, ("name", st.student_id), NAME_W, cell_h, bg, |ui| {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.label(&st.name);
@@ -788,41 +1307,16 @@ fn grid_table(
                         });
                     });
                     // 学号列
-                    data_cell(ui, ("no", st.student_id), NO_W, bg, |ui| {
+                    data_cell(ui, ("no", st.student_id), NO_W, cell_h, bg, |ui| {
                         ui.add_space(4.0);
                         ui.weak(&st.student_no);
                     });
-                    // 作业列：每格一个“状态 + 分数 + 订正”编辑区
-                    let next_student = students.get(row_idx + 1).map(|s| s.student_id);
-                    let prev_student = if row_idx > 0 {
-                        students.get(row_idx - 1).map(|s| s.student_id)
-                    } else {
-                        None
-                    };
+                    // 作业列：未展开=紧凑摘要；展开=四行控件
                     for (col_idx, a) in assignments.iter().enumerate() {
-                        // 焦点字段只对"焦点格那一列"生效，其它列一律 None
-                        let focus_field = class_data
-                            .grid_state
-                            .focus
-                            .filter(|(sid, aid, _)| *sid == st.student_id && *aid == a.id)
-                            .map(|(_, _, f)| f);
-                        let cell_focused = class_data
-                            .grid_state
-                            .focus
-                            .map(|(sid, aid, _)| sid == st.student_id && aid == a.id)
-                            .unwrap_or(false);
-                        let rect = data_cell(ui, ("cell", a.id, st.student_id), COL_W, bg, |ui| {
-                            cell(
-                                ui,
-                                class_data,
-                                a,
-                                st,
-                                focus_field,
-                                row_idx,
-                                col_idx,
-                                next_student,
-                                prev_student,
-                            );
+                        let cell_focused =
+                            class_data.grid_state.focused_cell == Some((st.student_id, a.id));
+                        let rect = data_cell(ui, ("cell", a.id, st.student_id), COL_W, cell_h, bg, |ui| {
+                            cell(ui, class_data, a, st, row_idx, col_idx);
                         });
                         // 选区：半透明蓝叠加在原背景之上（订正色仍透出来）
                         if in_selection(&class_data.grid_state.selection, row_idx, col_idx) {
@@ -833,27 +1327,49 @@ fn grid_table(
                             ui.painter()
                                 .rect_stroke(rect, 5.0, egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(37, 99, 235)));
                         }
-                        // 点击：聚焦 / Shift+点击扩展选区；右键：批量菜单
+                        // 点击：聚焦 / Shift+点击扩展选区；右键：批量菜单。
+                        // 展开的格子按点击 y 落在四行的第几行 → 进入对应字段编辑
+                        // （分段命中，遵循 egui 三处坑：外层非焦点 CELL_BG_SENSE 吃点击，
+                        //  不另挂交互，避免和真控件抢焦点）。
                         let resp = ui.interact(
                             rect,
                             egui::Id::new(("cellbg", a.id, st.student_id)),
-                            egui::Sense::click(),
+                            CELL_BG_SENSE,
                         );
                         if resp.clicked() {
                             let shift = ui.input(|i| i.modifiers.shift);
                             let gs = &mut class_data.grid_state;
                             if shift {
-                                let anchor =
-                                    gs.sel_anchor.unwrap_or((row_idx, col_idx));
+                                let anchor = gs.sel_anchor.unwrap_or((row_idx, col_idx));
                                 gs.selection = Some((
                                     (anchor.0.min(row_idx), anchor.1.min(col_idx)),
                                     (anchor.0.max(row_idx), anchor.1.max(col_idx)),
                                 ));
                                 // 选区时把焦点钉在锚点格，Esc/单击才清
                             } else {
-                                gs.selection = None;
-                                gs.sel_anchor = Some((row_idx, col_idx));
-                                gs.focus = Some((st.student_id, a.id, CellField::Status));
+                                let expanded =
+                                    gs.expand_all || gs.focused_cell == Some((st.student_id, a.id));
+                                if expanded {
+                                    // 手风琴分段命中：点击 y 落在第几行 → 第几个字段
+                                    let pos = resp.hover_pos().unwrap_or(rect.center());
+                                    let band = (((pos.y - rect.top()) / (rect.height() / 4.0))
+                                        as usize)
+                                        .clamp(0, 3);
+                                    let field = FIELD_ORDER[band];
+                                    gs.focused_cell = Some((st.student_id, a.id));
+                                    gs.mode = CellMode::Editing(field);
+                                    gs.active_field = field;
+                                    gs.pending_focus = Some((st.student_id, a.id, field));
+                                    gs.selection = None;
+                                    gs.sel_anchor = Some((row_idx, col_idx));
+                                } else {
+                                    // 点击 = 选中格子（导航态），活动字段默认回到状态
+                                    gs.selection = None;
+                                    gs.sel_anchor = Some((row_idx, col_idx));
+                                    gs.focused_cell = Some((st.student_id, a.id));
+                                    gs.mode = CellMode::Navigating;
+                                    gs.active_field = CellField::Status;
+                                }
                             }
                         }
                         resp.context_menu(|ui| {
@@ -935,14 +1451,19 @@ fn header_cell(
 
 /// 画一个数据格：固定尺寸的行背景 + 在矩形内放内容（行背景会在订正色之下）。
 /// 返回矩形（点击聚焦 / 选区叠加 / 聚焦描边都要用它）。
+///
+/// `height`：手风琴展开时聚焦行（或 expand_all）会传 `EXPANDED_ROW_H`，
+/// 普通行传 `ROW_H`——整行高度由最宽的子格决定，所以同一行的姓名/学号/各作业
+/// 格必须传同一个 `height`，否则会错位。
 fn data_cell(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash,
     width: f32,
+    height: f32,
     bg: egui::Color32,
     add_content: impl FnOnce(&mut egui::Ui),
 ) -> egui::Rect {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ROW_H), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     ui.painter().rect_filled(rect, 5.0, bg);
     // 同 header_cell：内容溢出不推进父光标，保证列距恒定（与表头逐列对齐）。
     let mut child = ui.child_ui_with_id_source(
@@ -955,199 +1476,195 @@ fn data_cell(
     rect
 }
 
-/// 一个格子 = 一个学生 × 一次作业：提交状态下拉 + 分数输入框 + 订正状态下拉。
+/// 一个格子 = 一个学生 × 一次作业（两态模型 + 手风琴）。
 ///
-/// 读取顺序：先看“未保存区 dirty_matrix”，没有再看数据库里的 matrix。所有改动走
-/// `commit_cell`（带撤销快照）写 `dirty_matrix`，不直接触库。
+/// **cell() 只负责渲染**，所有按键仍在 `handle_grid_keys` 统一处理（每帧一次），
+/// 这里不处理任何按键。与旧版的区别：
 ///
-/// 键盘流支持：本格被聚焦（`focus_field` 有值）时画浅蓝高亮；成绩框持有键盘焦点时
-/// Enter/↑/↓ 提交并上下移行（全局键盘处理在成绩框持焦时让路，见 `handle_grid_keys`）。
-#[allow(clippy::too_many_arguments)]
+/// - **未展开（默认）**：渲染一行紧凑摘要 `状态 · 分数 · 等第 · 订正`（廉价 Label，
+///   100 人班级整屏只画文字，性能无忧）。
+/// - **展开（聚焦格，或 `expand_all`）**：纵向渲染四行完整控件——状态 / 成绩 /
+///   等第 / 订正，每行 56pt 右对齐灰标签 + 撑满控件 @13pt。其中**活动字段**渲染
+///   真可编辑控件（`.id` + 同帧 `request_focus`），其余三行渲染静态值（点击进入
+///   编辑由 `grid_table` 的分段命中负责）。
+///
+/// 焦点策略（遵循 egui 三处坑）：成绩/等第是 `TextEdit` 需要真焦点，用显式
+/// `.id(edit_id)` + `request_focus`（绝不用 `.id_source` 走 `make_persistent_id`
+/// 产生幻影 id）；两个下拉不需要 egui 焦点（↑↓/Enter/Tab 全在应用层处理）。
 fn cell(
     ui: &mut egui::Ui,
     class_data: &mut ClassTabData,
     assignment: &Assignment,
     row: &StudentRow,
-    focus_field: Option<CellField>,
     _row_idx: usize,
     _col_idx: usize,
-    next_student: Option<i32>,
-    prev_student: Option<i32>,
 ) {
     let key = (assignment.id, row.student_id);
 
-    // 这一格当前显示内容（直接读 StudentRow 预整理好的这格）
+    // 这几个值是 Copy 的，先算出来避免后面 frame.show 闭包长借 class_data。
+    let is_focused = class_data.grid_state.focused_cell == Some((row.student_id, assignment.id));
+    let expanded = class_data.grid_state.expand_all || is_focused;
+    let editing_field: Option<CellField> = if is_focused {
+        match class_data.grid_state.mode {
+            CellMode::Editing(f) => Some(f),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    // 基线（未保存区优先，其次数据库行）
     let gc = row.grades.get(&assignment.id);
-    let current = gc
+    let status = gc
         .map(|g| g.status.clone())
         .unwrap_or_else(|| "未录".to_string());
-    let current_score = gc.and_then(|g| g.score.clone());
-    let current_corr = gc
+    let score = gc.and_then(|g| g.score.clone());
+    let grade = gc.and_then(|g| g.grade_level.clone());
+    let corr = gc
         .map(|g| g.correction_status.clone())
         .unwrap_or_else(|| "无需订正".to_string());
 
-    let mut picked = current.clone();
-    let mut picked_corr = current_corr.clone();
-    let mut changed = false;
-    let mut commit_score: Option<String> = None;
-    let mut commit_move: Option<i32> = None; // 成绩框 Enter/↑/↓ 后要移到的那行学生
+    let score_disp = score.as_deref().unwrap_or("—");
+    let grade_disp = grade.as_deref().unwrap_or("—");
 
     // 背景色：订正状态 + 逾期天数一起决定
-    let bg = correction_color(&current_corr, overdue_days(&assignment.date));
-
-    // 分数输入缓冲（还没回车/失焦时暂存 score_edits，避免每帧刷新丢字）
-    let mut score_buf = class_data
-        .score_edits
-        .get(&key)
-        .cloned()
-        .unwrap_or_else(|| current_score.unwrap_or_default());
+    let bg = correction_color(&corr, overdue_days(&assignment.date));
 
     let mut frame = egui::Frame::none()
         .rounding(egui::Rounding::same(5.0))
-        .inner_margin(egui::Margin::symmetric(3.0, 2.0));
+        .inner_margin(egui::Margin::symmetric(4.0, 3.0));
     if let Some(color) = bg {
         frame = frame.fill(color);
     }
+
     frame.show(ui, |ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(3.0, 2.0);
-        ui.vertical(|ui| {
-            // 第一行：提交状态 + 分数输入（当前字段是这俩之一 → 浅蓝底高亮）
-            let hl_first = matches!(focus_field, Some(CellField::Status | CellField::Score));
-            let first = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
-                if hl_first {
-                    egui::Frame::none()
-                        .fill(egui::Color32::from_rgba_premultiplied(60, 120, 255, 30))
-                        .rounding(egui::Rounding::same(3.0))
-                        .show(ui, |ui| add(ui));
-                } else {
-                    add(ui);
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 3.0);
+        if expanded {
+            // 手风琴四行：活动字段是真控件，其余是静态值（点击进编辑由 grid_table 分段命中）
+            render_field_row(ui, class_data, key, CellField::Status, &status, editing_field);
+            render_field_row(ui, class_data, key, CellField::Score, score_disp, editing_field);
+            render_field_row(ui, class_data, key, CellField::GradeLevel, grade_disp, editing_field);
+            render_field_row(ui, class_data, key, CellField::Correction, &corr, editing_field);
+        } else {
+            // 紧凑摘要：状态 · 分数 · 等第 · 订正
+            let summary = format!("{status} · {score_disp} · {grade_disp} · {corr}");
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(summary).small());
+        }
+    });
+}
+
+/// 手风琴展开后的单行（状态 / 成绩 / 等第 / 订正）。
+///
+/// - `active` 为真：渲染该字段的可编辑控件（`.id` + 同帧 `request_focus`），
+///   其余不抢焦点。
+/// - `active` 为假：渲染静态值文字（点击进编辑交给 `grid_table` 的点击分段命中，
+///   这里不挂自己的交互，避免和外层 `CELL_BG_SENSE` 点击撞车）。
+#[allow(clippy::too_many_arguments)]
+fn render_field_row(
+    ui: &mut egui::Ui,
+    class_data: &mut ClassTabData,
+    key: (i32, i32), // (assignment_id, student_id)
+    field: CellField,
+    value_disp: &str,
+    editing_field: Option<CellField>,
+) {
+    let (aid, sid) = key;
+    let active = editing_field == Some(field);
+    ui.horizontal(|ui| {
+        // 56pt 右对齐灰标签（11pt）：用固定宽度的子布局承载，不挤占控件宽度
+        ui.allocate_ui_with_layout(
+            egui::vec2(56.0, ui.available_height()),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                ui.label(egui::RichText::new(field.label()).weak().size(11.0));
+            },
+        );
+        if active {
+            match field {
+                CellField::Score | CellField::GradeLevel => {
+                    let edit_id = egui::Id::new(("cell_edit", sid, aid, field));
+                    let mut buf = class_data
+                        .edit_bufs
+                        .get(&(sid, aid, field))
+                        .cloned()
+                        .unwrap_or_default();
+                    let hint = if field == CellField::Score { "分数" } else { "等第" };
+                    ui.add(
+                        egui::TextEdit::singleline(&mut buf)
+                            .id(edit_id)
+                            .hint_text(hint)
+                            .font(egui::FontId::proportional(13.0)),
+                    );
+                    if class_data.grid_state.pending_focus == Some((sid, aid, field)) {
+                        ui.memory_mut(|m| m.request_focus(edit_id));
+                        class_data.grid_state.pending_focus = None;
+                    }
+                    class_data.edit_bufs.insert((sid, aid, field), buf);
                 }
-            };
-            first(ui, &mut |ui| {
-                ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_source(("grid", assignment.id, row.student_id))
-                        .width(52.0)
-                        .selected_text(&current)
+                CellField::Status => {
+                    let mut buf = class_data
+                        .edit_bufs
+                        .get(&(sid, aid, field))
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut picked: Option<String> = None;
+                    egui::ComboBox::from_id_source(("cell_combo", sid, aid))
+                        .width(ui.available_width().max(48.0))
+                        .selected_text(&buf)
                         .show_ui(ui, |ui| {
                             for opt in ["已交", "未交", "补交", "免做", "未录"] {
                                 if ui
-                                    .selectable_value(&mut picked, opt.to_string(), opt)
+                                    .selectable_value(&mut buf, opt.to_string(), opt)
                                     .changed()
                                 {
-                                    changed = true;
+                                    picked = Some(opt.to_string());
                                 }
                             }
                         });
-                    let score_id = egui::Id::new(("cell_score", row.student_id, assignment.id));
-                    let score_resp = egui::TextEdit::singleline(&mut score_buf)
-                        .id_source(score_id)
-                        .desired_width(44.0)
-                        .hint_text("分数")
-                        .show(ui);
-                    // 下一帧要把键盘焦点交给这个成绩框（来自键盘流 Tab/方向键）
-                    if class_data.grid_state.pending_focus
-                        == Some((row.student_id, assignment.id, CellField::Score))
-                    {
-                        ui.memory_mut(|m| m.request_focus(score_id));
-                        class_data.grid_state.pending_focus = None;
+                    // 鼠标从弹窗里选了值：立即提交（键盘走 Enter/Tab 提交路径）
+                    if let Some(v) = picked {
+                        let v2 = v.clone();
+                        commit_cell(class_data, key, "下拉选择状态", |sub| sub.status = v2);
+                        buf = v;
                     }
-                    // 成绩框持有焦点时：Enter/↓ 提交并下移一行；↑ 提交并上移一行；
-                    // Tab（无 Shift）提交并切到本格订正状态，Shift+Tab 切回提交状态。
-                    // （全局键盘处理器在控件持焦时让路，所以这些键必须就地处理。）
-                    if score_resp.response.has_focus() {
-                        let (enter, down, up, tab, shift) = ui.input(|i| {
-                            (
-                                i.key_pressed(egui::Key::Enter),
-                                i.key_pressed(egui::Key::ArrowDown),
-                                i.key_pressed(egui::Key::ArrowUp),
-                                i.key_pressed(egui::Key::Tab),
-                                i.modifiers.shift,
-                            )
-                        });
-                        if enter || down {
-                            commit_score = Some(score_buf.trim().to_string());
-                            commit_move = next_student;
-                        } else if up {
-                            commit_score = Some(score_buf.trim().to_string());
-                            commit_move = prev_student;
-                        } else if tab {
-                            commit_score = Some(score_buf.trim().to_string());
-                            let nf = if shift { CellField::Status } else { CellField::Correction };
-                            class_data.grid_state.focus =
-                                Some((row.student_id, assignment.id, nf));
-                        }
-                    }
-                    // 失焦也要提交（点别处 = 认可这一格的输入）
-                    if score_resp.response.lost_focus() && commit_score.is_none() {
-                        commit_score = Some(score_buf.trim().to_string());
-                    }
-                });
-            });
-            // 第二行：订正状态（当前字段是订正 → 浅蓝底高亮）
-            let hl_second = matches!(focus_field, Some(CellField::Correction));
-            let second = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
-                if hl_second {
-                    egui::Frame::none()
-                        .fill(egui::Color32::from_rgba_premultiplied(60, 120, 255, 30))
-                        .rounding(egui::Rounding::same(3.0))
-                        .show(ui, |ui| add(ui));
-                } else {
-                    add(ui);
+                    class_data.edit_bufs.insert((sid, aid, field), buf);
                 }
-            };
-            second(ui, &mut |ui| {
-                egui::ComboBox::from_id_source(("corr", assignment.id, row.student_id))
-                    .width(90.0)
-                    .selected_text(&current_corr)
-                    .show_ui(ui, |ui| {
-                        for opt in ["无需订正", "待订正", "已订正", "二次订正"] {
-                            if ui
-                                .selectable_value(&mut picked_corr, opt.to_string(), opt)
-                                .changed()
-                            {
-                                changed = true;
+                CellField::Correction => {
+                    let mut buf = class_data
+                        .edit_bufs
+                        .get(&(sid, aid, field))
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut picked: Option<String> = None;
+                    egui::ComboBox::from_id_source(("cell_combo_c", sid, aid))
+                        .width(ui.available_width().max(48.0))
+                        .selected_text(&buf)
+                        .show_ui(ui, |ui| {
+                            for opt in ["无需订正", "待订正", "已订正", "二次订正"] {
+                                if ui
+                                    .selectable_value(&mut buf, opt.to_string(), opt)
+                                    .changed()
+                                {
+                                    picked = Some(opt.to_string());
+                                }
                             }
-                        }
-                    });
-            });
-        });
-    });
-
-    // 分数还没提交时也要写回缓冲，保住输入光标位置
-    class_data.score_edits.insert(key, score_buf.clone());
-
-    // 真有改动才写进未保存区（带撤销快照；基线沿用数据库那行，保留其它信息）
-    if changed || commit_score.is_some() {
-        let status_changed = changed;
-        let score = commit_score.clone();
-        let label = if commit_score.is_some() { "录入成绩" } else { "改提交/订正状态" };
-        let picked = picked.clone();
-        let picked_corr = picked_corr.clone();
-        commit_cell(class_data, key, label, |sub| {
-            if status_changed {
-                sub.status = picked;
-                sub.correction_status = picked_corr;
+                        });
+                    if let Some(v) = picked {
+                        let v2 = v.clone();
+                        commit_cell(class_data, key, "下拉选择订正", |sub| {
+                            sub.correction_status = v2
+                        });
+                        buf = v;
+                    }
+                    class_data.edit_bufs.insert((sid, aid, field), buf);
+                }
             }
-            if let Some(sc) = score {
-                sub.score = if sc.is_empty() { None } else { Some(sc) };
-                // 录了分就等于交了：老师的录入习惯是"打个分"，不会先翻状态。
-                // 不自动置的话，保存进库的是 (未交, 90)——预警把有分的学生当缺交算。
-                auto_submitted_when_scored(sub);
-            }
-        });
-        if commit_score.is_some() {
-            // 已提交 → 清掉该格缓冲，下一帧按提交后的值重新初始化
-            class_data.score_edits.remove(&key);
+        } else {
+            // 静态值：13pt 文字，点击进编辑由 grid_table 分段命中统一处理
+            ui.label(egui::RichText::new(value_disp).size(13.0));
         }
-    }
-
-    // 成绩框里按了 Enter/↓/↑：提交后把焦点移到目标行第一个字段（到头就停住）。
-    // 注意 next_student/prev_student 为 None 表示没有那一行，这里直接不动。
-    if let Some(target) = commit_move {
-        let gs = &mut class_data.grid_state;
-        gs.focus = Some((target, assignment.id, CellField::Status));
-        gs.selection = None;
-    }
+    });
 }
 
 /// 订正追踪侧边面板：列出当前班所有“还没订正完”的记录，可一键标成已订正。
@@ -1271,6 +1788,7 @@ fn new_cell(assignment_id: i32, student_id: i32) -> Submission {
         score: Some(String::new()),
         correction_status: "无需订正".to_string(),
         wrong_questions: Some(String::new()),
+        grade_level: None,
     }
 }
 
@@ -1330,6 +1848,7 @@ fn save_all_button(
                 student_id: *stud_id,
                 status: sub.status.clone(),
                 score: to_optional(sub.score.clone()),
+                grade_level: to_optional(sub.grade_level.clone()),
                 correction_status: sub.correction_status.clone(),
                 wrong_questions: to_optional(sub.wrong_questions.clone()),
             });
@@ -1405,7 +1924,7 @@ fn save_all_button(
                 class_data.matrix.insert((*assign_id, *stud_id), sub.clone());
             }
             class_data.dirty_matrix.clear();
-            class_data.score_edits.clear(); // 分数缓冲一并清掉，下一帧按回写后的值重新初始化
+            class_data.edit_bufs.clear(); // 编辑缓冲一并清掉，下一帧按回写后的值重新初始化
             class_data.grid_state.undo_stack.clear();
             class_data.grid_state.redo_stack.clear();
         }
@@ -1437,6 +1956,24 @@ fn auto_submitted_when_scored(sub: &mut Submission) {
     if sub.score.is_some() && matches!(sub.status.as_str(), "未交" | "未录" | "") {
         sub.status = "已交".to_string();
     }
+}
+
+/// 百分制分数 → 等第文字（优/良/及格/待及格），按配置阈值划分。
+///
+/// 返回 `None` 的情形：分数为空、或分数不是可解析的数字（例如老师直接把
+/// 等级当成绩录进 `score` 字段）。此时不推导，等第保持空由老师手填。
+fn derive_grade_from_score(score: Option<&str>, t: &crate::config::GradeThresholds) -> Option<String> {
+    let s = score?;
+    let v: f32 = s.trim().parse().ok()?;
+    Some(if v >= t.excellent {
+        "优".to_string()
+    } else if v >= t.good {
+        "良".to_string()
+    } else if v >= t.pass {
+        "及格".to_string()
+    } else {
+        "待及格".to_string()
+    })
 }
 
 /// 学生姓名旁的预警圆点：按预警状态与严重级上色。
@@ -1485,7 +2022,7 @@ fn warning_dot(
 
     let has_any = !list.is_empty();
     let resp = ui
-        .allocate_response(egui::vec2(12.0, 12.0), egui::Sense::click())
+        .allocate_response(egui::vec2(12.0, 12.0), CELL_BG_SENSE)
         .on_hover_text(tip);
     ui.painter().circle_filled(resp.rect.center(), radius, color);
     if resp.clicked() && has_any {
@@ -1779,10 +2316,15 @@ fn apply_grid_action(cd: &mut ClassTabData, action: GridAction) {
                 Some(s) => (s.status.clone(), s.score.clone(), s.correction_status.clone()),
                 None => ("未录".to_string(), None, "无需订正".to_string()),
             };
+            let th = cd.grade_thresholds; // 闭包里不能再借 cd，先拷出来
             batch_edit(cd, &keys, label, |s, _| {
                 s.status = st.clone();
                 s.score = sc.clone();
                 s.correction_status = co.clone();
+                // 等第按阈值推导（仅当目标为空；源等第不覆盖——保持老师手填优先）
+                if s.grade_level.is_none() {
+                    s.grade_level = derive_grade_from_score(s.score.as_deref(), &th);
+                }
             })
         }
     };
@@ -1852,10 +2394,15 @@ fn paste_scores_button(
             *status_message = "没有可粘贴的内容（检查锚点是否越界）".to_string();
             return;
         }
+        let th = class_data.grade_thresholds; // 闭包里不能再借 cd，先拷出来
         let n = batch_edit(class_data, &keys, "粘贴成绩", |s, idx| {
             s.score = if values[idx].is_empty() { None } else { Some(values[idx].clone()) };
             // 与单格录入同一语义：填了分就是交了（见 auto_submitted_when_scored）。
             auto_submitted_when_scored(s);
+            // 同样按阈值自动推导等第（仅当当前为空，不覆盖手填值）
+            if s.grade_level.is_none() {
+                s.grade_level = derive_grade_from_score(s.score.as_deref(), &th);
+            }
         });
         *status_message = if n > 0 {
             format!("已粘贴 {n} 个成绩（未保存）")
@@ -1934,10 +2481,10 @@ mod tests {
             // ---- 数据行：照抄 grid_table（含真实 cell 内容）----
             for (ri, st) in rows.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    data_cell(ui, ("n", st.student_id), NAME_W, white, |ui| {
+                    data_cell(ui, ("n", st.student_id), NAME_W, ROW_H, white, |ui| {
                         ui.label(&st.name);
                     });
-                    data_cell(ui, ("no", st.student_id), NO_W, white, |ui| {
+                    data_cell(ui, ("no", st.student_id), NO_W, ROW_H, white, |ui| {
                         ui.weak(&st.student_no);
                     });
                     for (ci, a) in assignments.iter().enumerate() {
@@ -1945,9 +2492,10 @@ mod tests {
                             ui,
                             ("c", a.id, st.student_id),
                             COL_W,
+                            ROW_H,
                             white,
                             |ui| {
-                                cell(ui, &mut cd, a, st, None, ri, ci, None, None);
+                                cell(ui, &mut cd, a, st, ri, ci);
                             },
                         );
                         row_lefts[ci].push(rect.left());
@@ -1970,6 +2518,1020 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// handle_key（导航态）：方向键移动、Tab 同效、越界不移动。
+    #[test]
+    fn test_handle_key_nav_moves_and_bounds() {
+        use CellField::Status;
+        let m = KeyMods::default();
+        let mode = CellMode::Navigating;
+        // 3×2 网格，光标在 (1, 0)
+        assert_eq!(
+            handle_key(&mode, Status, GridKey::Down, m, 1, 0, 3, 2),
+            KeyEffect::Move { dr: 1, dc: 0 }
+        );
+        assert_eq!(
+            handle_key(&mode, Status, GridKey::Right, m, 1, 0, 3, 2),
+            KeyEffect::Move { dr: 0, dc: 1 }
+        );
+        assert_eq!(
+            handle_key(&mode, Status, GridKey::Tab, m, 1, 0, 3, 2),
+            KeyEffect::Move { dr: 0, dc: 1 },
+            "Tab = 右移一格"
+        );
+        // 边界：首行 ↑ / 末行 ↓ / 首列 ← / 末列 → 都不动
+        assert_eq!(handle_key(&mode, Status, GridKey::Up, m, 0, 0, 3, 2), KeyEffect::Ignored);
+        assert_eq!(handle_key(&mode, Status, GridKey::Down, m, 2, 1, 3, 2), KeyEffect::Ignored);
+        assert_eq!(handle_key(&mode, Status, GridKey::Left, m, 0, 0, 3, 2), KeyEffect::Ignored);
+        assert_eq!(handle_key(&mode, Status, GridKey::Right, m, 0, 1, 3, 2), KeyEffect::Ignored);
+        assert_eq!(handle_key(&mode, Status, GridKey::BackTab, m, 0, 0, 3, 2), KeyEffect::Ignored);
+    }
+
+    /// handle_key（导航态）：可打印字符进入成绩编辑并预填首字符。
+    #[test]
+    fn test_handle_key_nav_typing_enters_score() {
+        let m = KeyMods::default();
+        let effect = handle_key(
+            &CellMode::Navigating,
+            CellField::Status,
+            GridKey::Text("8".into()),
+            m,
+            0,
+            0,
+            3,
+            2,
+        );
+        assert_eq!(
+            effect,
+            KeyEffect::EnterEdit {
+                field: CellField::Score,
+                prefill: Some("8".to_string()),
+            },
+            "打字 = 进入成绩编辑并预填"
+        );
+        // 字母/减号不是成绩合法字符：导航态忽略，不预填
+        // （修复 IME 拼音被当成字面量预填进成绩格的「拼音重复」问题）
+        assert_eq!(
+            handle_key(
+                &CellMode::Navigating,
+                CellField::Status,
+                GridKey::Text("A".into()),
+                m,
+                0,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::Ignored,
+            "字母不应进入成绩预填"
+        );
+        assert_eq!(
+            handle_key(
+                &CellMode::Navigating,
+                CellField::Status,
+                GridKey::Text("-".into()),
+                m,
+                0,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::Ignored,
+            "减号不应进入成绩预填"
+        );
+        // 快速敲字合并帧："85" 一个 Text 事件 → 预填整段（丢字符 bug 的回归锁）
+        assert_eq!(
+            handle_key(
+                &CellMode::Navigating,
+                CellField::Status,
+                GridKey::Text("85".into()),
+                m,
+                0,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::EnterEdit {
+                field: CellField::Score,
+                prefill: Some("85".to_string()),
+            }
+        );
+    }
+
+    /// 空格循环提交状态：cycle_value 4 档转一圈回到原点。
+    #[test]
+    fn test_cycle_status_full_circle() {
+        let mut cur = String::from("未交");
+        for expected in ["已交", "补交", "免做", "未交"] {
+            cur = cycle_value(&cur, &STATUS_CYCLE);
+            assert_eq!(cur, expected);
+        }
+    }
+
+    /// handle_key（编辑态）：Enter/Tab 提交并移动，active_field 不变（effect 不含字段切换）。
+    #[test]
+    fn test_handle_key_edit_enter_tab_keep_field() {
+        let m = KeyMods::default();
+        let editing_score = CellMode::Editing(CellField::Score);
+        assert_eq!(
+            handle_key(&editing_score, CellField::Score, GridKey::Enter, m, 1, 0, 3, 2),
+            KeyEffect::SubmitMove { dr: 1, dc: 0 },
+            "Enter = 下移一格，字段不变"
+        );
+        assert_eq!(
+            handle_key(&editing_score, CellField::Score, GridKey::Tab, m, 1, 0, 3, 2),
+            KeyEffect::SubmitMove { dr: 0, dc: 1 },
+            "Tab = 右移一格，字段不变"
+        );
+        assert_eq!(
+            handle_key(&editing_score, CellField::Score, GridKey::BackTab, m, 1, 0, 3, 2),
+            KeyEffect::SubmitMove { dr: 0, dc: -1 }
+        );
+        // 下拉字段同理
+        let editing_status = CellMode::Editing(CellField::Status);
+        assert_eq!(
+            handle_key(&editing_status, CellField::Status, GridKey::Enter, m, 1, 0, 3, 2),
+            KeyEffect::SubmitMove { dr: 1, dc: 0 }
+        );
+    }
+
+    /// handle_key（编辑态下拉）：↑↓ 在选项间移动，不移动格子。
+    #[test]
+    fn test_handle_key_edit_dropdown_updown_consumed() {
+        let m = KeyMods::default();
+        let editing = CellMode::Editing(CellField::Status);
+        assert_eq!(
+            handle_key(&editing, CellField::Status, GridKey::Up, m, 1, 0, 3, 2),
+            KeyEffect::CycleOption { delta: -1 }
+        );
+        assert_eq!(
+            handle_key(&editing, CellField::Status, GridKey::Down, m, 1, 0, 3, 2),
+            KeyEffect::CycleOption { delta: 1 }
+        );
+        // 方向键绝不产生 Move
+        assert!(matches!(
+            handle_key(&editing, CellField::Correction, GridKey::Down, m, 1, 0, 3, 2),
+            KeyEffect::CycleOption { .. }
+        ));
+    }
+
+    /// handle_key（编辑态输入框）：字符/光标/Ctrl+A/Ctrl+Z 全部 Consumed（文本编辑语义）。
+    #[test]
+    fn test_handle_key_edit_text_consumed() {
+        let m = KeyMods::default();
+        let editing = CellMode::Editing(CellField::Score);
+        for key in [
+            GridKey::Char('A'),
+            GridKey::Text('-'.into()),
+            GridKey::Text('1'.into()),
+            GridKey::Digit(1),
+            GridKey::Space,
+            GridKey::Left,
+            GridKey::Right,
+            GridKey::Up,
+            GridKey::Down,
+            GridKey::Delete,
+        ] {
+            assert_eq!(
+                handle_key(&editing, CellField::Score, key.clone(), m, 1, 0, 3, 2),
+                KeyEffect::Consumed,
+                "{key:?} 应由输入框消费"
+            );
+        }
+        // Ctrl+A / Ctrl+Z 在编辑态 = 文本全选/撤销，不触发全表选中/格子撤销
+        let ctrl = KeyMods { ctrl: true, ..KeyMods::default() };
+        assert_eq!(
+            handle_key(&editing, CellField::Score, GridKey::Char('a'), ctrl, 1, 0, 3, 2),
+            KeyEffect::Consumed,
+            "编辑态 Ctrl+A = 全选文本"
+        );
+        assert_eq!(
+            handle_key(&editing, CellField::Score, GridKey::Char('z'), ctrl, 1, 0, 3, 2),
+            KeyEffect::Consumed,
+            "编辑态 Ctrl+Z = 文本撤销"
+        );
+    }
+
+    /// handle_key（编辑态）：Esc 取消编辑回导航态。
+    #[test]
+    fn test_handle_key_edit_esc_cancels() {
+        let m = KeyMods::default();
+        assert_eq!(
+            handle_key(
+                &CellMode::Editing(CellField::Score),
+                CellField::Score,
+                GridKey::Escape,
+                m,
+                1,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::CancelEdit
+        );
+    }
+
+    /// handle_key（导航态）：Ctrl+A 全表选中（不是 Consumed）；Ctrl+Z 撤销；Delete 清格。
+    #[test]
+    fn test_handle_key_nav_ctrl_a_undo_delete() {
+        let ctrl = KeyMods { ctrl: true, ..KeyMods::default() };
+        assert_eq!(
+            handle_key(
+                &CellMode::Navigating,
+                CellField::Status,
+                GridKey::Char('a'),
+                ctrl,
+                0,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::SelectAll,
+            "导航态 Ctrl+A = 全表选中"
+        );
+        assert_eq!(
+            handle_key(
+                &CellMode::Navigating,
+                CellField::Status,
+                GridKey::Char('z'),
+                ctrl,
+                0,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::Undo
+        );
+        let m = KeyMods::default();
+        assert_eq!(
+            handle_key(
+                &CellMode::Navigating,
+                CellField::Status,
+                GridKey::Delete,
+                m,
+                0,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::ClearCell
+        );
+    }
+
+    /// handle_key（导航态）：Alt+数字/Alt+左右 = 切换字段并进入编辑。
+    #[test]
+    fn test_handle_key_nav_alt_switches_field() {
+        let alt = KeyMods { alt: true, ..KeyMods::default() };
+        assert_eq!(
+            handle_key(
+                &CellMode::Navigating,
+                CellField::Status,
+                GridKey::Digit(2),
+                alt,
+                0,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::EnterEdit { field: CellField::Score, prefill: None }
+        );
+        assert_eq!(
+            handle_key(
+                &CellMode::Navigating,
+                CellField::Status,
+                GridKey::Right,
+                alt,
+                0,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::EnterEdit { field: CellField::Score, prefill: None }
+        );
+        assert_eq!(
+            handle_key(
+                &CellMode::Navigating,
+                CellField::Status,
+                GridKey::Digit(1),
+                alt,
+                0,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::EnterEdit { field: CellField::Status, prefill: None }
+        );
+    }
+
+    /// 无头端到端流水线一（录成绩）：点格子 → 8 → 5 → Enter → 92 → Enter → 78 →
+    /// Enter（始终在成绩编辑）→ Esc 回导航态。
+    #[test]
+    fn test_pipeline_score_entry_headless() {
+        let mut cd = fixture(3, 2);
+        let (sid0, sid1, sid2) = (cd.students[0].id, cd.students[1].id, cd.students[2].id);
+        let aid0 = cd.assignments[0].id;
+        let ctx = egui::Context::default();
+        let edit_id = |sid: i32| {
+            egui::Id::new(("cell_edit", sid, aid0, CellField::Score))
+        };
+
+        let none = egui::Modifiers::NONE;
+        let frame = |cd: &mut ClassTabData, events: Vec<egui::Event>| {
+            let ri = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 900.0),
+                )),
+                events,
+                modifiers: none,
+                ..egui::RawInput::default()
+            };
+            let _ = ctx.run(ri, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let assignments: Vec<Assignment> = cd.assignments.clone();
+                    let rows = build_student_rows(cd);
+                    let warnings: HashMap<i32, Vec<LocalWarning>> = HashMap::new();
+                    let mut status = String::new();
+                    handle_grid_keys(ctx, cd, &mut status);
+                    grid_table(ui, cd, &rows, &assignments, &warnings, true);
+                });
+            });
+        };
+        let text = |s: &str| vec![egui::Event::Text(s.into())];
+        let key_ev = |k: egui::Key| {
+            vec![egui::Event::Key {
+                key: k,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+                physical_key: None,
+            }]
+        };
+
+        // 模拟点格子（导航态选中）
+        cd.grid_state.focused_cell = Some((sid0, aid0));
+        frame(&mut cd, vec![]);
+        assert!(matches!(cd.grid_state.mode, CellMode::Navigating));
+
+        // 打 "8"：进入成绩编辑并预填
+        frame(&mut cd, text("8"));
+        assert!(matches!(
+            cd.grid_state.mode,
+            CellMode::Editing(CellField::Score)
+        ));
+        assert_eq!(
+            cd.edit_bufs.get(&(sid0, aid0, CellField::Score)).map(String::as_str),
+            Some("8")
+        );
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(edit_id(sid0)),
+            "编辑控件要持 egui 键盘焦点"
+        );
+
+        // 打 "5"：输入框自己消费（缓冲变 85）
+        frame(&mut cd, text("5"));
+        assert_eq!(
+            cd.edit_bufs.get(&(sid0, aid0, CellField::Score)).map(String::as_str),
+            Some("85")
+        );
+
+        // Enter：提交 sid0 = 85（自动已交）→ 下移一格，仍在成绩编辑
+        frame(&mut cd, key_ev(egui::Key::Enter));
+        assert_eq!(
+            cd.grid_state.focused_cell,
+            Some((sid1, aid0)),
+            "Enter 后焦点格子下移"
+        );
+        assert!(matches!(
+            cd.grid_state.mode,
+            CellMode::Editing(CellField::Score)
+        ));
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(edit_id(sid1)),
+            "下一行成绩框持键盘焦点（active_field 保持不变）"
+        );
+        let s0 = cd.dirty_matrix.get(&(aid0, sid0)).expect("sid0 已提交");
+        assert_eq!(s0.score.as_deref(), Some("85"));
+        assert_eq!(s0.status, "已交", "录入分数自动已交");
+
+        // 92 Enter → sid2
+        frame(&mut cd, text("92"));
+        frame(&mut cd, key_ev(egui::Key::Enter));
+        assert_eq!(cd.grid_state.focused_cell, Some((sid2, aid0)));
+        let s1 = cd.dirty_matrix.get(&(aid0, sid1)).expect("sid1 已提交");
+        assert_eq!(s1.score.as_deref(), Some("92"));
+
+        // 78 Enter（末行：提交后原地保持编辑态）
+        frame(&mut cd, text("78"));
+        frame(&mut cd, key_ev(egui::Key::Enter));
+        assert_eq!(cd.grid_state.focused_cell, Some((sid2, aid0)));
+        let s2 = cd.dirty_matrix.get(&(aid0, sid2)).expect("sid2 已提交");
+        assert_eq!(s2.score.as_deref(), Some("78"));
+
+        // Esc：取消编辑回导航态
+        frame(&mut cd, key_ev(egui::Key::Escape));
+        assert!(matches!(cd.grid_state.mode, CellMode::Navigating));
+        assert!(
+            !cd.edit_bufs
+                .contains_key(&(sid2, aid0, CellField::Score)),
+            "缓冲已丢弃"
+        );
+    }
+
+    /// 无头端到端流水线二（改状态）：点格子 → 空格 → ↓ → 空格 → ↓（始终在状态字段）。
+    #[test]
+    fn test_pipeline_status_headless() {
+        let mut cd = fixture(3, 2);
+        let (sid0, sid1, sid2) = (cd.students[0].id, cd.students[1].id, cd.students[2].id);
+        let aid0 = cd.assignments[0].id;
+        let ctx = egui::Context::default();
+
+        let none = egui::Modifiers::NONE;
+        let frame = |cd: &mut ClassTabData, events: Vec<egui::Event>| {
+            let ri = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 900.0),
+                )),
+                events,
+                modifiers: none,
+                ..egui::RawInput::default()
+            };
+            let _ = ctx.run(ri, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let assignments: Vec<Assignment> = cd.assignments.clone();
+                    let rows = build_student_rows(cd);
+                    let warnings: HashMap<i32, Vec<LocalWarning>> = HashMap::new();
+                    let mut status = String::new();
+                    handle_grid_keys(ctx, cd, &mut status);
+                    grid_table(ui, cd, &rows, &assignments, &warnings, true);
+                });
+            });
+        };
+        let key_ev = |k: egui::Key| {
+            vec![egui::Event::Key {
+                key: k,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+                physical_key: None,
+            }]
+        };
+
+        cd.grid_state.focused_cell = Some((sid0, aid0));
+        cd.grid_state.active_field = CellField::Status;
+        frame(&mut cd, vec![]);
+
+        // 空格：未录 → 未交（写 dirty），保持导航态
+        frame(&mut cd, key_ev(egui::Key::Space));
+        assert!(matches!(cd.grid_state.mode, CellMode::Navigating));
+        assert_eq!(cd.grid_state.active_field, CellField::Status);
+        assert_eq!(
+            cd.dirty_matrix.get(&(aid0, sid0)).map(|s| s.status.clone()),
+            Some("未交".into())
+        );
+
+        // ↓ 移到 sid1（不改变状态字段）
+        frame(&mut cd, key_ev(egui::Key::ArrowDown));
+        assert_eq!(cd.grid_state.focused_cell, Some((sid1, aid0)));
+        assert_eq!(cd.grid_state.active_field, CellField::Status);
+
+        // 空格 → ↓
+        frame(&mut cd, key_ev(egui::Key::Space));
+        frame(&mut cd, key_ev(egui::Key::ArrowDown));
+        assert_eq!(cd.grid_state.focused_cell, Some((sid2, aid0)));
+        assert_eq!(
+            cd.dirty_matrix.get(&(aid0, sid1)).map(|s| s.status.clone()),
+            Some("未交".into())
+        );
+
+        // 再空格一次：sid2 也标记；三行全部 未交
+        frame(&mut cd, key_ev(egui::Key::Space));
+        for sid in [sid0, sid1, sid2] {
+            assert_eq!(
+                cd.dirty_matrix.get(&(aid0, sid)).map(|s| s.status.clone()),
+                Some("未交".into()),
+                "sid{sid} 应被空格标记为未交"
+            );
+        }
+    }
+
+    /// Alt+←/→ 循环闭合（mod-4）：Status →(→) Score →(→) GradeLevel
+    /// →(→) Correction →(→) Status，四步回到起点；Alt+← 反向同样闭合、不死锁。
+    #[test]
+    fn test_alt_right_cycle_closure() {
+        let alt = KeyMods { alt: true, ..KeyMods::default() };
+        let m = KeyMods::default();
+        // 导航态第一次 Alt+→：进编辑（Score）
+        assert_eq!(
+            handle_key(
+                &CellMode::Navigating,
+                CellField::Status,
+                GridKey::Right,
+                alt,
+                0,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::EnterEdit { field: CellField::Score, prefill: None }
+        );
+        // 编辑态内继续 Alt+→：四字段依次推进（含新增的 GradeLevel），不卡死
+        let mut f = CellField::Score;
+        let mut seq = vec![f];
+        for _ in 0..3 {
+            let next = match handle_key(
+                &CellMode::Editing(f),
+                f,
+                GridKey::Right,
+                alt,
+                0,
+                0,
+                3,
+                2
+            ) {
+                KeyEffect::SwitchEdit { field } => field,
+                other => panic!("期望 SwitchEdit，实得 {other:?}"),
+            };
+            seq.push(next);
+            f = next;
+        }
+        // 序列应为 Score → GradeLevel → Correction → Status
+        assert_eq!(
+            seq,
+            vec![
+                CellField::Score,
+                CellField::GradeLevel,
+                CellField::Correction,
+                CellField::Status
+            ]
+        );
+        // 从 Status 再 Alt+→ 回到 Score（mod-4 闭合，验证了 rem_euclid(4) 无死端）
+        assert_eq!(
+            handle_key(
+                &CellMode::Editing(CellField::Status),
+                CellField::Status,
+                GridKey::Right,
+                alt,
+                0,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::SwitchEdit { field: CellField::Score }
+        );
+        // Alt+←：从 Status 左循环一步 = Correction（不死锁）
+        assert_eq!(
+            handle_key(
+                &CellMode::Navigating,
+                CellField::Status,
+                GridKey::Left,
+                alt,
+                0,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::EnterEdit { field: CellField::Correction, prefill: None }
+        );
+        // 编辑态 Alt+← 反向推进：Correction → GradeLevel → Score
+        let mut f = CellField::Correction;
+        let mut seq = vec![f];
+        for _ in 0..2 {
+            let next = match handle_key(
+                &CellMode::Editing(f),
+                f,
+                GridKey::Left,
+                alt,
+                0,
+                0,
+                3,
+                2
+            ) {
+                KeyEffect::SwitchEdit { field } => field,
+                other => panic!("期望 SwitchEdit，实得 {other:?}"),
+            };
+            seq.push(next);
+            f = next;
+        }
+        assert_eq!(
+            seq,
+            vec![CellField::Correction, CellField::GradeLevel, CellField::Score]
+        );
+        // 无 Alt 的 ←/→ 在编辑态 = 光标移动（Consumed），不切字段
+        assert_eq!(
+            handle_key(
+                &CellMode::Editing(CellField::Score),
+                CellField::Score,
+                GridKey::Left,
+                m,
+                0,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::Consumed
+        );
+    }
+
+    /// Alt+1/2/3/4 四个数字都能直达对应字段（含新增的等第）。
+    #[test]
+    fn test_alt_digits_reach_all_fields() {
+        let alt = KeyMods { alt: true, ..KeyMods::default() };
+        let cases = [
+            (1, CellField::Status),
+            (2, CellField::Score),
+            (3, CellField::GradeLevel),
+            (4, CellField::Correction),
+        ];
+        for (n, field) in cases {
+            assert_eq!(
+                handle_key(
+                    &CellMode::Navigating,
+                    CellField::Status,
+                    GridKey::Digit(n),
+                    alt,
+                    0,
+                    0,
+                    3,
+                    2
+                ),
+                KeyEffect::EnterEdit { field, prefill: None },
+                "Alt+{n} 应直达 {field:?}"
+            );
+        }
+    }
+
+    /// 编辑态 Enter/Tab 提交移动对四个字段都保持 active_field 不变。
+    #[test]
+    fn test_enter_tab_keep_field_all_fields() {
+        let m = KeyMods::default();
+        for field in [
+            CellField::Status,
+            CellField::Score,
+            CellField::GradeLevel,
+            CellField::Correction,
+        ] {
+            let editing = CellMode::Editing(field);
+            assert_eq!(
+                handle_key(&editing, field, GridKey::Enter, m, 1, 0, 3, 2),
+                KeyEffect::SubmitMove { dr: 1, dc: 0 },
+                "{field:?} Enter 保持字段"
+            );
+            assert_eq!(
+                handle_key(&editing, field, GridKey::Tab, m, 1, 0, 3, 2),
+                KeyEffect::SubmitMove { dr: 0, dc: 1 },
+                "{field:?} Tab 保持字段"
+            );
+        }
+    }
+
+    /// 字符守卫：编辑态下数字/字母绝不触发状态快捷键；只有导航态的 1-4/空格才是。
+    #[test]
+    fn test_char_guard_in_editing() {
+        let m = KeyMods::default();
+        // Editing(Score)：'1' 不等于"设状态=已交"
+        assert_eq!(
+            handle_key(
+                &CellMode::Editing(CellField::Score),
+                CellField::Score,
+                GridKey::Char('1'),
+                m,
+                1,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::Consumed
+        );
+        for c in ['a', '-', '0'] {
+            assert_eq!(
+                handle_key(
+                    &CellMode::Editing(CellField::Score),
+                    CellField::Score,
+                    GridKey::Char(c),
+                    m,
+                    1,
+                    0,
+                    3,
+                    2
+                ),
+                KeyEffect::Consumed,
+                "编辑态字符 {c} 应由输入框消费"
+            );
+        }
+        // Editing(GradeLevel)：等第里敲数字/字母同样只作文本，绝不变状态快捷键
+        for c in ['1', '优', 'a'] {
+            assert_eq!(
+                handle_key(
+                    &CellMode::Editing(CellField::GradeLevel),
+                    CellField::GradeLevel,
+                    GridKey::Char(c),
+                    m,
+                    1,
+                    0,
+                    3,
+                    2
+                ),
+                KeyEffect::Consumed,
+                "编辑态等第字符 {c} 应由输入框消费"
+            );
+        }
+        // Editing(GradeLevel) 下数字键 1-4 也不触发设状态
+        for n in 1..=4 {
+            assert_eq!(
+                handle_key(
+                    &CellMode::Editing(CellField::GradeLevel),
+                    CellField::GradeLevel,
+                    GridKey::Digit(n),
+                    m,
+                    1,
+                    0,
+                    3,
+                    2
+                ),
+                KeyEffect::Consumed,
+                "编辑态等第按 {n} 不应设状态"
+            );
+        }
+        // Editing(Correction)：数字同样不触发状态快捷键
+        assert_eq!(
+            handle_key(
+                &CellMode::Editing(CellField::Correction),
+                CellField::Correction,
+                GridKey::Digit(1),
+                m,
+                1,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::Consumed
+        );
+        // Space 在编辑态同样被消费（不循环状态）
+        assert_eq!(
+            handle_key(
+                &CellMode::Editing(CellField::Score),
+                CellField::Score,
+                GridKey::Space,
+                m,
+                1,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::Consumed
+        );
+        // 导航态：1-4 与空格才是状态快捷键
+        assert!(matches!(
+            handle_key(
+                &CellMode::Navigating,
+                CellField::Status,
+                GridKey::Digit(1),
+                m,
+                0,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::SetStatus("已交")
+        ));
+        assert_eq!(
+            handle_key(
+                &CellMode::Navigating,
+                CellField::Status,
+                GridKey::Space,
+                m,
+                0,
+                0,
+                3,
+                2
+            ),
+            KeyEffect::CycleStatus
+        );
+    }
+
+    /// 无头端到端流水线三（改订正）：点格子 → Alt+3 → ↓↓（已订正）→ Enter
+    /// → 下一行仍是订正字段；顺带验证 Alt+→/← 切字段时各字段缓冲互不覆盖。
+    #[test]
+    fn test_pipeline_correction_alt_switch() {
+        let mut cd = fixture(3, 2);
+        let (sid0, sid1) = (cd.students[0].id, cd.students[1].id);
+        let aid0 = cd.assignments[0].id;
+        let ctx = egui::Context::default();
+
+        let frame = |cd: &mut ClassTabData, events: Vec<egui::Event>, mods: egui::Modifiers| {
+            let ri = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 900.0),
+                )),
+                events,
+                modifiers: mods,
+                ..egui::RawInput::default()
+            };
+            let _ = ctx.run(ri, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let assignments: Vec<Assignment> = cd.assignments.clone();
+                    let rows = build_student_rows(cd);
+                    let warnings: HashMap<i32, Vec<LocalWarning>> = HashMap::new();
+                    let mut status = String::new();
+                    handle_grid_keys(ctx, cd, &mut status);
+                    grid_table(ui, cd, &rows, &assignments, &warnings, true);
+                });
+            });
+        };
+        let key_ev = |k: egui::Key, mods: egui::Modifiers| {
+            vec![egui::Event::Key {
+                key: k,
+                pressed: true,
+                repeat: false,
+                modifiers: mods,
+                physical_key: None,
+            }]
+        };
+        let alt = egui::Modifiers::ALT;
+        let none = egui::Modifiers::NONE;
+
+        cd.grid_state.focused_cell = Some((sid0, aid0));
+        frame(&mut cd, vec![], none);
+
+        // Alt+4：直达订正编辑（1=状态 2=成绩 3=等第 4=订正）
+        frame(&mut cd, key_ev(egui::Key::Num4, alt), alt);
+        assert!(matches!(
+            cd.grid_state.mode,
+            CellMode::Editing(CellField::Correction)
+        ));
+        assert_eq!(
+            cd.edit_bufs
+                .get(&(sid0, aid0, CellField::Correction))
+                .map(String::as_str),
+            Some("无需订正"),
+            "进入编辑时缓冲按基线预填"
+        );
+
+        // ↓↓：缓冲走到"已订正"（未提交）
+        frame(&mut cd, key_ev(egui::Key::ArrowDown, none), none);
+        frame(&mut cd, key_ev(egui::Key::ArrowDown, none), none);
+        assert_eq!(
+            cd.edit_bufs
+                .get(&(sid0, aid0, CellField::Correction))
+                .map(String::as_str),
+            Some("已订正")
+        );
+        assert!(
+            !cd.dirty_matrix.contains_key(&(aid0, sid0)),
+            "↑↓ 只动缓冲，不提交"
+        );
+
+        // Alt+→ 从订正右循环回状态（环绕，Correction→Status）；缓冲互不覆盖
+        frame(&mut cd, key_ev(egui::Key::ArrowRight, alt), alt);
+        assert!(matches!(
+            cd.grid_state.mode,
+            CellMode::Editing(CellField::Status)
+        ));
+        assert!(
+            !cd.edit_bufs.contains_key(&(sid0, aid0, CellField::Score)),
+            "切到状态字段时成绩缓冲不存在（惰性初始化）"
+        );
+        // Alt+← 从状态左循环回暖订正：未提交的订正编辑原样保留
+        frame(&mut cd, key_ev(egui::Key::ArrowLeft, alt), alt);
+        assert!(matches!(
+            cd.grid_state.mode,
+            CellMode::Editing(CellField::Correction)
+        ));
+        assert_eq!(
+            cd.edit_bufs
+                .get(&(sid0, aid0, CellField::Correction))
+                .map(String::as_str),
+            Some("已订正"),
+            "切回来时订正缓冲原样保留"
+        );
+
+        // Enter：提交订正 + 下移一行，仍是订正字段
+        frame(&mut cd, key_ev(egui::Key::Enter, none), none);
+        assert_eq!(cd.grid_state.focused_cell, Some((sid1, aid0)));
+        assert!(matches!(
+            cd.grid_state.mode,
+            CellMode::Editing(CellField::Correction)
+        ));
+        assert_eq!(
+            cd.dirty_matrix.get(&(aid0, sid0)).map(|s| s.correction_status.clone()),
+            Some("已订正".into())
+        );
+        assert_eq!(
+            cd.edit_bufs
+                .get(&(sid1, aid0, CellField::Correction))
+                .map(String::as_str),
+            Some("无需订正"),
+            "下一行订正缓冲按基线预填"
+        );
+    }
+
+    /// 同格四个字段的编辑缓冲互相独立：提交某一字段只消费该字段缓冲，
+    /// 不影响其余三个字段的缓冲（键 = (学号, 作业号, 字段)，结构上隔离）。
+    #[test]
+    fn test_edit_bufs_four_field_isolation() {
+        let mut cd = fixture(1, 1);
+        let sid = cd.students[0].id;
+        let aid = cd.assignments[0].id;
+        let buf_key = (sid, aid); // 编辑缓冲按 (学号, 作业号, 字段) 存
+        let cell_key = (aid, sid); // submit_and_move / current_field_value 按 (作业号, 学号)
+        // 给四个字段写入不同值的缓冲
+        cd.edit_bufs.insert((sid, aid, CellField::Status), "已交".into());
+        cd.edit_bufs.insert((sid, aid, CellField::Score), "88".into());
+        cd.edit_bufs.insert((sid, aid, CellField::GradeLevel), "良".into());
+        cd.edit_bufs.insert((sid, aid, CellField::Correction), "已订正".into());
+        // 四个键各不相同，证明按字段隔离
+        assert_eq!(cd.edit_bufs.len(), 4);
+
+        // 仅提交 Score 字段
+        submit_and_move(&mut cd, cell_key, CellField::Score, None, None);
+
+        // Score 缓冲被消费
+        assert!(
+            !cd
+                .edit_bufs
+                .contains_key(&(buf_key.0, buf_key.1, CellField::Score)),
+            "提交的字段缓冲应被清空"
+        );
+        // 其余三字段缓冲原样保留（互不覆盖）
+        assert_eq!(
+            cd.edit_bufs
+                .get(&(buf_key.0, buf_key.1, CellField::Status))
+                .unwrap(),
+            "已交"
+        );
+        assert_eq!(
+            cd.edit_bufs
+                .get(&(buf_key.0, buf_key.1, CellField::GradeLevel))
+                .unwrap(),
+            "良"
+        );
+        assert_eq!(
+            cd.edit_bufs
+                .get(&(buf_key.0, buf_key.1, CellField::Correction))
+                .unwrap(),
+            "已订正"
+        );
+
+        // 提交只改了 score，未触碰其他字段的已存值
+        assert_eq!(current_field_value(&cd, cell_key, CellField::Score), "88");
+    }
+
+    /// 等第按分数自动推导，且绝不覆盖老师手填值。
+    #[test]
+    fn test_grade_auto_derive_and_no_overwrite() {
+        use crate::config::GradeThresholds;
+        let th = GradeThresholds::default(); // 90/80/60
+        assert_eq!(derive_grade_from_score(Some("95"), &th), Some("优".into()));
+        assert_eq!(derive_grade_from_score(Some("90"), &th), Some("优".into()));
+        assert_eq!(derive_grade_from_score(Some("85"), &th), Some("良".into()));
+        assert_eq!(derive_grade_from_score(Some("80"), &th), Some("良".into()));
+        assert_eq!(derive_grade_from_score(Some("65"), &th), Some("及格".into()));
+        assert_eq!(derive_grade_from_score(Some("60"), &th), Some("及格".into()));
+        assert_eq!(derive_grade_from_score(Some("59"), &th), Some("待及格".into()));
+        assert_eq!(derive_grade_from_score(None, &th), None);
+        assert_eq!(
+            derive_grade_from_score(Some("缺"), &th),
+            None,
+            "非法分数不推导"
+        );
+
+        // 录分数但等第为空 → 自动推导
+        let mut cd = fixture(1, 1);
+        let sid = cd.students[0].id;
+        let aid = cd.assignments[0].id;
+        cd.edit_bufs.insert((sid, aid, CellField::Score), "88".into());
+        submit_and_move(&mut cd, (aid, sid), CellField::Score, None, None);
+        assert_eq!(
+            current_field_value(&cd, (aid, sid), CellField::GradeLevel),
+            "良",
+            "88 分应自动推导为良"
+        );
+
+        // 老师手填等第后，再录分数不得覆盖
+        let mut cd = fixture(1, 1);
+        let sid = cd.students[0].id;
+        let aid = cd.assignments[0].id;
+        cd.edit_bufs.insert((sid, aid, CellField::GradeLevel), "优".into());
+        submit_and_move(&mut cd, (aid, sid), CellField::GradeLevel, None, None);
+        assert_eq!(
+            current_field_value(&cd, (aid, sid), CellField::GradeLevel),
+            "优",
+            "手填等第已写入"
+        );
+        // 再录 88 分（应推导为良），但不允许覆盖老师的"优"
+        cd.edit_bufs.insert((sid, aid, CellField::Score), "88".into());
+        submit_and_move(&mut cd, (aid, sid), CellField::Score, None, None);
+        assert_eq!(
+            current_field_value(&cd, (aid, sid), CellField::GradeLevel),
+            "优",
+            "老师手填等第不被分数推导覆盖"
+        );
     }
 
     /// 构造一个最小可用的 ClassTabData（纯内存，不碰库）。
@@ -2007,9 +3569,10 @@ mod tests {
             new_assignment_content: String::new(),
             new_assignment_exam_type: ExamType::Regular,
             grid_scroll_x: 0.0,
-            score_edits: HashMap::new(),
+            edit_bufs: HashMap::new(),
             show_warning_detail: None,
             grid_state: GridViewState::default(),
+            grade_thresholds: crate::config::GradeThresholds::default(),
         }
     }
 

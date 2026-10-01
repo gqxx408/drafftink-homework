@@ -27,6 +27,7 @@ use tokio::time::{MissedTickBehavior, interval};
 use crate::commands::{HubCommand, HubEvent};
 use crate::db::worker::{get_warnings_by_class, set_warning_status};
 use crate::hub::local_engine::LocalWarningEngine;
+use crate::p2p::outbox::ImportReport;
 use crate::p2p::sync::P2pSync;
 
 /// 心跳间隔：查同事数、必要时宣告在线。
@@ -216,6 +217,33 @@ pub fn spawn_hub_worker(
 /// 几十毫秒），窗口内重复的刷新请求合并成一次，且必然落在写入完成之后。
 const REFRESH_DEBOUNCE: Duration = Duration::from_millis(400);
 
+/// 跑一轮**通道 B（离线事件包）导入**：把共享目录里同事导出的包收进来、验签、投影。
+///
+/// 这是 `commands::facade::sync_now` 与 hub worker 心跳共用的唯一实现——
+/// 两种入口都走这里，避免“门面一份、worker 一份”两套同步逻辑。
+/// 没有 P2P 上下文或未配置共享目录时返回默认（空）报告，绝不上抛错误。
+pub async fn offline_sync_round(
+    p2p: &Option<P2pSync>,
+    peers: Option<&crate::p2p::peers::PeerStore>,
+) -> crate::p2p::outbox::ImportReport {
+    let (Some(sync), Some(store)) = (p2p, peers) else {
+        return ImportReport::default(); // 单机模式没有 P2P 上下文
+    };
+    let Some(folder) = sync.sync_folder() else {
+        return ImportReport::default(); // 未配置共享目录 = 通道 B 关闭
+    };
+
+    crate::p2p::outbox::import_from_folder(
+        std::path::Path::new(&folder),
+        store,
+        move |ev| {
+            let sync = sync.clone();
+            async move { sync.apply_incoming(&ev).await }
+        },
+    )
+    .await
+}
+
 /// 跑一轮**通道 B（离线事件包）导入**并汇报给状态栏。
 ///
 /// 自适应就体现在这：不管通道 A 通不通都跑——配了共享目录就导入（幂等，
@@ -226,28 +254,12 @@ async fn run_file_sync(
     peers_store: Option<&crate::p2p::peers::PeerStore>,
     events: &mpsc::Sender<HubEvent>,
 ) {
-    let (Some(sync), Some(store)) = (p2p, peers_store) else {
-        return; // 单机模式没有 P2P 上下文
-    };
-    let Some(folder) = sync.sync_folder() else {
-        return; // 未配置共享目录 = 通道 B 关闭
-    };
-
-    let sync_for_apply = sync.clone();
-    let report = crate::p2p::outbox::import_from_folder(
-        std::path::Path::new(&folder),
-        store,
-        move |ev| {
-            let sync = sync_for_apply.clone();
-            async move { sync.apply_incoming(&ev).await }
-        },
-    )
-    .await;
+    let report = offline_sync_round(p2p, peers_store).await;
 
     // 只有真扫到东西才刷新"上次同步"，免得状态栏每分钟跳一次假动静。
     if report.total_seen() > 0 {
         let at = chrono::Local::now().format("%H:%M").to_string();
-        let sent = sync.take_sent_delta();
+        let sent = p2p.as_ref().map(|s| s.take_sent_delta()).unwrap_or(0);
         let _ = events
             .send(HubEvent::FileSyncUpdated {
                 at,

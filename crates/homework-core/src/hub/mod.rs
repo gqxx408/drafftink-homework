@@ -29,8 +29,8 @@ pub mod worker;
 use crate::db::models::ExamType;
 
 pub use crate::p2p::sync::{hub_student_id, parse_hub_student_id, wire_student_id};
-pub use local_engine::{LocalWarningEngine, RuleThresholds, seed_default_rules};
-pub use worker::{PeerCtx, spawn_hub_worker};
+pub use local_engine::{LocalWarningEngine, RuleThresholds, evaluate_class_warnings, seed_default_rules};
+pub use worker::{offline_sync_round, PeerCtx, spawn_hub_worker};
 
 /// hw.db 的作业类型 → hub-core 的考核类型（唯一转换点）。
 ///

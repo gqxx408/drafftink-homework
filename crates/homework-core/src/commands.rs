@@ -8,6 +8,9 @@ use crate::db::models::{
     Assignment, Class, ExamType, LocalWarning, Student, StudentSemesterStat, Submission, User,
 };
 
+/// 阶段 0 抽出的 UI 无关门面（可测试，egui / Tauri 共用）。
+pub mod facade;
+
 /// UI 发给数据库后台的命令
 /// 说明：部分命令（ImportStudents / CreateAssignment / 单班查询）是为后续界面预留的，
 /// 目前入口还没做成按钮，所以加 `allow(dead_code)` 免得每次编译都提示。
@@ -22,6 +25,10 @@ pub enum DbCommand {
     /// 获取当前登录老师的全部班级列表
     GetClasses {
         teacher_id: i32,
+    },
+    /// 删除一个班级（级联删其学生/作业/提交；门面 `delete_class` 用）
+    DeleteClass {
+        class_id: i32,
     },
     /// 用用户名+密码登录，返回账号信息
     LoginUser {
@@ -68,6 +75,7 @@ pub enum DbCommand {
         score: Option<String>,
         correction_status: String,
         wrong_questions: Option<String>,
+        grade_level: Option<String>,
     },
     /// 获取某个班级的全部学生
     GetStudentsByClass {

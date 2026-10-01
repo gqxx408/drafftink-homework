@@ -53,14 +53,18 @@ pub struct ClassTabData {
     pub new_assignment_exam_type: ExamType,
     /// 横向滚动作业列时的网格状态（表头与正文共用这个值保持对齐）
     pub grid_scroll_x: f32,
-    /// 正在编辑中的成绩输入框内容：key = (作业号, 学号)。
-    /// 回车 / 失焦时才提交进 `dirty_matrix`（满足“输入分数→回车/失焦→落未保存区”）。
-    pub score_edits: HashMap<(i32, i32), String>,
+    /// 编辑中的字段缓冲：key = (作业号, 学号)，value = 当前编辑值。
+    /// 键盘流 Enter/Tab 提交进 `dirty_matrix`；Esc 丢弃（还原原值）。
+    /// 成绩/提交状态/订正状态三个字段共用（两态模型下同一时刻只编辑一个字段）。
+    pub edit_bufs: HashMap<(i32, i32, crate::ui::grid_view::CellField), String>,
     /// 正在查看预警详情的学生本地 id（None = 没打开弹窗）
     pub show_warning_detail: Option<i32>,
     /// 成绩表的键盘流/选区/撤销状态（纯 UI 态，不进库）。
     /// 挂在班级标签上：切标签自动重置焦点，且两个班互不干扰。
     pub grid_state: crate::ui::grid_view::GridViewState,
+    /// 等第阈值（来自配置，默认 90/80/60）。成绩录入时按此推导等第，
+    /// 老师手填的等第优先于推导值。
+    pub grade_thresholds: crate::config::GradeThresholds,
 }
 
 /// 一个标签页：标题 + 内容 + 是否有未保存的修改 + 班级标签自己的数据。
@@ -207,9 +211,9 @@ pub fn show_home(ctx: &egui::Context, app: &mut MyApp) {
         ui.add_space(16.0);
         ui.strong("新建班级");
         ui.horizontal(|ui| {
-            ui.text_edit_singleline(&mut app.new_class_name);
+            ui.text_edit_singleline(&mut app.home_new_class_name);
             if ui.button("+ 新建班级").clicked() {
-                let name = app.new_class_name.trim().to_string();
+                let name = app.home_new_class_name.trim().to_string();
                 if name.is_empty() {
                     app.status_message = "请先输入班级名称".to_string();
                 } else {
@@ -220,7 +224,7 @@ pub fn show_home(ctx: &egui::Context, app: &mut MyApp) {
                         name: name.clone(),
                     });
                     app.send_command(DbCommand::GetClasses { teacher_id: tid });
-                    app.new_class_name.clear();
+                    app.home_new_class_name.clear();
                     app.status_message = format!("正在新建班级「{name}」...");
                 }
             }

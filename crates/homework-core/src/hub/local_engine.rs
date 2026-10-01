@@ -565,6 +565,23 @@ fn parse_date(d: &str) -> chrono::DateTime<chrono::Utc> {
         .unwrap_or_else(|_| chrono::Utc::now())
 }
 
+/// 门面用：用默认阈值（与 hub.db 里 `WarningRule` 默认一致）为本班算一遍预警并落库，
+/// 返回本班缓存的 `LocalWarning` 列表。判定主体仍是 `hub_core::warning_model`（与中枢同源）。
+///
+/// 这是 `commands::facade::get_warnings` 的唯一出口——不另起第二套阈值，杜绝两处漂移。
+pub async fn evaluate_class_warnings(
+    pool: &SqlitePool,
+    class_id: i32,
+) -> anyhow::Result<Vec<LocalWarning>> {
+    let engine = LocalWarningEngine::new(
+        pool.clone(),
+        RuleThresholds::default(),
+        Subject::Chinese,
+        "local".to_string(),
+    );
+    engine.evaluate_all(class_id).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -14,6 +14,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "apps/*"]
+# 阶段 1 的 Vue 前端不是 Rust crate，必须排除，否则 cargo 会因找不到 Cargo.toml 而报错。
+exclude = ["apps/desktop-vue"]
 default-members = ["apps/desktop"]
 
 [workspace.package]
@@ -25,6 +27,8 @@ edition = "2021"
 hub-core = { path = "crates/hub-core" }
 hub-sdk = { path = "crates/hub-sdk" }
 hub-p2p = { path = "crates/hub-p2p" }
+# 阶段 0 抽出的 UI 无关内核（egui 桌面端与 Tauri/Vue 桌面端共用）。
+homework-core = { path = "crates/homework-core" }
 
 # 版本在各成员间本就一致的"无特征分歧"依赖，顺手收拢。
 # 注意：tokio / serde / chrono / sqlx **没有**收拢——它们各成员的 feature

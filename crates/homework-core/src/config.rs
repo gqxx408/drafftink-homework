@@ -114,6 +114,33 @@ pub struct Config {
     /// 事件包会写进 `<该目录>/inbox/`，导入成功的归档到 `imported/`。
     #[serde(default)]
     pub sync_folder: Option<String>,
+    /// 等第阈值：百分制分数落入区间 → 等第文字（优/良/及格/待及格）。
+    #[serde(default)]
+    pub grade_thresholds: GradeThresholds,
+}
+
+/// 等第阈值：百分制分数落入区间 → 等第文字。
+///
+/// 默认值对应常见的「90 优 / 80 良 / 60 及格 / 其余待及格」；老师可在
+/// `./data/config.json` 里改成自己学校的划线（如 85 良）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GradeThresholds {
+    /// ≥ 此分 → 优
+    pub excellent: f32,
+    /// ≥ 此分 → 良
+    pub good: f32,
+    /// ≥ 此分 → 及格
+    pub pass: f32,
+}
+
+impl Default for GradeThresholds {
+    fn default() -> Self {
+        Self {
+            excellent: 90.0,
+            good: 80.0,
+            pass: 60.0,
+        }
+    }
 }
 
 impl Config {
@@ -127,6 +154,7 @@ impl Config {
         Self {
             hub_mode: HubMode::P2P,
             sync_folder: None,
+            grade_thresholds: GradeThresholds::default(),
         }
     }
 

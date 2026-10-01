@@ -207,6 +207,8 @@ pub struct LocalWarning {
 /// - `score`：成绩可以是数字或等级，允许为空
 /// - `correction_status`：无需订正 / 待订正 / 已订正
 /// - `wrong_questions`：错题题号，如 "1,3,5"；没有就为空
+/// - `grade_level`：等第（优 / 良 / 及格 / 待及格），与 `score` 相互独立；
+///   可由分数阈值自动推导（`derive_grade_level`），也可老师手填覆盖；空 = 未设。
 ///
 /// 说明：数据库里还有 `id` 与 `hub_synced` 两列，但代码从不读取，故不映射进结构体。
 #[derive(Debug, Clone, PartialEq, FromRow)]
@@ -217,6 +219,42 @@ pub struct Submission {
     pub score: Option<String>,
     pub correction_status: String,
     pub wrong_questions: Option<String>,
+    /// 等第（优 / 良 / 及格 / 待及格），与 `score` 独立。空 = 未设（界面显示占位 `—`
+    /// 或按分数推导）。自动推导不会覆盖老师手填的值。
+    pub grade_level: Option<String>,
+}
+
+/// 一次单元格字段改动（批量保存的原子单元）。
+///
+/// 前端 dirty 矩阵里每一笔编辑都落成一个 `SubmissionDelta`，经 Tauri 命令
+/// `save_submissions_bulk` 批量送回内核。一个 (student_id, assignment_id) 格
+/// 可携带多条不同 `field` 的 delta，后端会归并到同一行后一次性 UPSERT。
+///
+/// - `field`：`status` / `score` / `grade` / `correction` / `wrong`
+/// - `value`：`None` 表示清空该字段（成绩/等第/错题置空；状态/订正如为空回退默认）
+#[derive(Debug, Clone)]
+pub struct SubmissionDelta {
+    pub student_id: i32,
+    pub assignment_id: i32,
+    pub field: String,
+    pub value: Option<String>,
+}
+
+/// xlsx 学生名单导入结果报告（写入命令 `import_students` 的返回类型）。
+///
+/// 与既有 `crate::p2p::outbox::ImportReport` 命名区分，避免模块级冲突；
+/// 字段经 desktop-tauri 的 `XlsxImportReportDto` 映射后序列化为 JSON 给前端。
+///
+/// - `added`：本次**新增**的学生数（之前该班没有此学号）。
+/// - `updated`：**已存在但姓名被覆盖更新**的学生数（幂等：重导同名单一遍不会重复建行）。
+/// - `failed`：写入失败的行数（如约束冲突等极端情况）。
+/// - `failed_rows`：失败行的 `(学号, 姓名)` 明细，便于前端提示“哪几行没导进去”。
+#[derive(Debug, Clone, Default)]
+pub struct XlsxImportReport {
+    pub added: usize,
+    pub updated: usize,
+    pub failed: usize,
+    pub failed_rows: Vec<(String, String)>,
 }
 
 /// 一名学生在整个学期（某个班级所有作业）上的聚合统计数据。
@@ -247,6 +285,9 @@ pub struct StudentSemesterStat {
     pub first_half_avg: f32,
     /// 后半学期平均分
     pub second_half_avg: f32,
+    /// 是否有百分制成绩（score_cnt > 0）。班均算法据此把"无成绩/缺交"同学
+    /// 排除在"成绩水平/进步幅度"的平均之外，避免 0 分把全班均分拉到个位数。
+    pub has_grades: bool,
 }
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,87 @@
+[package]
+name = "homework-core"
+version = "0.1.0"
+edition = "2021"
+description = "UI 无关的校本作业统计内核（db / hub / p2p / report / config / commands），供 egui 桌面端与 Tauri/Vue 桌面端共用"
+
+[dependencies]
+# ── 数据库：sqlx 异步操作 SQLite（与 hub-core 一致）──
+sqlx = { version = "0.7", features = [
+    "sqlite",
+    "runtime-tokio",
+    "macros",
+    "chrono",
+    "migrate",
+] }
+
+# ── 读取 xlsx 学生名单 ──
+calamine = "0.24"
+
+# ── 密码加密（注册哈希、登录比对）──
+bcrypt = "0.15"
+
+# ── 通用 id ──
+uuid = { version = "1", features = ["v4"] }
+
+# ── 日期处理 ──
+chrono = { version = "0.4", features = ["std"] }
+
+# ── 学期末总评 PDF（雷达图 + 报告）──
+printpdf = { version = "0.7", features = ["font_subsetting"] }
+
+# ── 异步运行时 ──
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "sync",
+    "time",
+    "net",
+    "io-util",
+] }
+
+# ── 错误处理 ──
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+
+# ── 学生画像中枢 school-hub：共享领域模型 + 预警模型（唯一预警判定来源）──
+hub-core = { workspace = true }
+
+# ── P2P 同步层：libp2p node + gossipsub + Ed25519 签名事件 + mDNS 发现 ──
+hub-p2p = { workspace = true }
+
+# ── P2P 传输层类型（Multiaddr / IdentTopic / Keypair）──
+libp2p = { version = "0.54", features = [
+    "gossipsub",
+    "tcp",
+    "noise",
+    "yamux",
+    "identify",
+    "tokio",
+    "macros",
+] }
+libp2p-identity = { version = "0.2", features = ["ed25519"] }
+
+# ── 密钥文件 hex 落盘（与 hub-p2p 同编码）──
+hex = "0.4"
+
+# ── TCP 扫描发现：枚举网卡 IPv4 + 子网掩码 ──
+if-addrs = "0.15"
+
+# ── P2P 事件链路溯源 ──
+tracing = "0.1"
+
+# ── 配置 / 序列化 ──
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+sqlx = { version = "0.7", default-features = false, features = [
+    "sqlite",
+    "runtime-tokio",
+    "macros",
+] }
+tempfile = "3"
+# 旧中心化 REST e2e 用例与共享交换目录测试用到 SDK
+hub-sdk = { workspace = true }
+# 冒烟/集成测试现场生成「学号/姓名」xlsx 样本
+rust_xlsxwriter = "0.79"

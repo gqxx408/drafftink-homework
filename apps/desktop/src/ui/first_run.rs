@@ -94,6 +94,7 @@ impl FirstRunWizard {
                 WizardChoice::P2P => HubMode::P2P,
             },
             sync_folder: None,
+            grade_thresholds: crate::config::GradeThresholds::default(),
         }
     }
 }

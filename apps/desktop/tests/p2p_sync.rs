@@ -48,7 +48,7 @@ async fn spawn_peer(tag: &str, class_uid: &str, numbers: &[&str]) -> Peer {
         )
         .await
         .expect("open hw.db");
-    sqlx::migrate!("./migrations")
+    sqlx::migrate!("../../crates/homework-core/migrations")
         .run(&hw)
         .await
         .expect("hw migrations");

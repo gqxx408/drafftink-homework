@@ -62,6 +62,11 @@ pub struct MyApp {
     pub classes: Vec<Class>,
     pub selected_class_id: Option<i32>,
     pub new_class_name: String,
+    /// 主页「新建班级」输入框的独立缓冲：与侧栏 `new_class_name` 分开持有，
+    /// 避免两个 `TextEdit` 共享同一 `&mut String` 触发 egui 0.28 的 IME 预编辑
+    /// 每帧重复写入（表现为拼音不断重复，如 `wuwuwuwuwu`）。各自独占缓冲区后
+    /// 各自的输入法上下文稳定，不再串字。
+    pub home_new_class_name: String,
 
     /// 导出时选中的学生（默认取第一个）
     pub selected_student_id: Option<i32>,
@@ -138,6 +143,7 @@ impl MyApp {
             classes: Vec::new(),
             selected_class_id: None,
             new_class_name: String::new(),
+            home_new_class_name: String::new(),
             selected_student_id: None,
             // 还没登录：先停在登录窗上
             current_user: None,
@@ -444,7 +450,37 @@ impl MyApp {
             self.status_message = "未找到中文字体，请把 SourceHanSans-Regular.ttf 放到项目根目录".to_string();
             return;
         }
-        let report = build_report(stats, dims, &self.classes, self.selected_class_id);
+        // 从当前班级标签的提交矩阵里挑出该生的作业明细（dirty 优先，其次库里）
+        let assignments: Vec<crate::report::semester_pdf::AssignmentScoreRow> = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|t| t.class_data.as_ref())
+            .map(|cd| {
+                let mut rows = Vec::new();
+                for a in &cd.assignments {
+                    let key = (a.id, student_id);
+                    let sub = cd.dirty_matrix.get(&key).or_else(|| cd.matrix.get(&key));
+                    rows.push(crate::report::semester_pdf::AssignmentScoreRow {
+                        date: a.date.clone(),
+                        title: a.title.clone(),
+                        score: sub.and_then(|s| s.score.clone()),
+                        grade_level: sub.and_then(|s| s.grade_level.clone()),
+                        correction_status: sub
+                            .map(|s| s.correction_status.clone())
+                            .unwrap_or_else(|| "无需订正".to_string()),
+                    });
+                }
+                rows
+            })
+            .unwrap_or_default();
+
+        let report = build_report(
+            stats,
+            dims,
+            &self.classes,
+            self.selected_class_id,
+            assignments,
+        );
         match report.generate(&font, path.to_str().unwrap_or_default()) {
             Ok(()) => self.status_message = format!("已导出：{}", path.display()),
             Err(e) => self.status_message = format!("导出失败：{e}"),
@@ -453,131 +489,29 @@ impl MyApp {
 
     }
 
-/// 根据 SELECT 出的学生统计数据，按本期 6 个维度公式算出一组仪表数据。
-///
-/// 大白话：这里只依赖传入的“这个班级的统计”，不读 App 的全局状态，
-/// 所以每个班级标签导出时都用它自己的数据。
-fn compute_dimensions(stats: &[StudentSemesterStat], student_id: i32) -> Option<[DimensionData; 6]> {
-    if stats.is_empty() {
-        return None;
-    }
-    let my_index = stats.iter().position(|s| s.student_id == student_id)?;
-
-    // 6 个维度对应的打分函数（都是 0~100 的分数）
-    let metrics: [fn(&StudentSemesterStat) -> f32; 6] = [
-        // 1. 提交率 = 已交次数 / 总作业次数 × 100
-        |s| if s.assignment_count > 0 { s.submitted as f32 / s.assignment_count as f32 * 100.0 } else { 0.0 },
-        // 2. 订正完成率：没有需订正记录则算 100，否则 已订正/需订正 × 100
-        |s| if s.need_correct == 0 { 100.0 } else { s.corrected as f32 / s.need_correct as f32 * 100.0 },
-        // 3. 成绩水平 = 百分制平均分（worker 已算好）
-        |s| s.avg_score,
-        // 4. 进步幅度 = 后半平均 - 前半平均 + 50（截断到 0~100）
-        |s| (s.second_half_avg - s.first_half_avg + 50.0).clamp(0.0, 100.0),
-        // 5. 作业规范度 = 100 - 补交×5 - 未交×10（最低 0）
-        |s| (100.0 - s.makeup as f32 * 5.0 - s.absent as f32 * 10.0).max(0.0),
-        // 6. 缺交控制 = 100 - 未交×10（最低 0，越少越好，反向维度）
-        |s| (100.0 - s.absent as f32 * 10.0).max(0.0),
-    ];
-    let names = ["提交率", "订正完成率", "成绩水平", "进步幅度", "作业规范度", "缺交控制"];
-
-    let mut dims = Vec::with_capacity(6);
-    for (name, metric) in names.iter().zip(metrics.iter()) {
-        // 全班级这一维的值（按统计数组顺序）
-        let class_values: Vec<f32> = stats.iter().map(metric).collect();
-        let my = class_values[my_index];
-        // 班级平均
-        let avg = class_values.iter().sum::<f32>() / class_values.len() as f32;
-        // 领先率：排名（自己占 1 个位，前面是严格高于自己的同学），
-        // 领先率 = (班级总人数 - 排名) × 100 / 班级总人数
-        let n = class_values.len();
-        let rank = class_values.iter().filter(|v| **v > my).count() + 1;
-        let lead = ((n - rank) * 100 / n) as f32;
-
-        dims.push(DimensionData {
-            name: (*name).to_string(),
-            student_score: my,
-            class_avg: avg,
-            lead_rate: lead,
-        });
-    }
-
-    dims.try_into().ok()
+// 以下两个函数已抽到 `homework_core::report`（阶段 0：PDF 数据准备与 UI 无关），
+// 这里只做转发，保证 egui 端调用点零改动、行为完全一致。
+// （`make_comment` 随业务逻辑一并迁入核心层，本文件不再保留副本。）
+fn compute_dimensions(
+    stats: &[StudentSemesterStat],
+    student_id: i32,
+) -> Option<[DimensionData; 6]> {
+    crate::report::compute_dimensions(stats, student_id)
 }
 
-/// 把一张学生统计组装成一份可导出的 `SemesterReport`。
 fn build_report(
     stats: &StudentSemesterStat,
     dims: [DimensionData; 6],
     classes: &[Class],
     selected_class_id: Option<i32>,
+    assignments: Vec<crate::report::semester_pdf::AssignmentScoreRow>,
 ) -> SemesterReport {
-    // 自动生成一句由数据驱动的总评
-    let overall = make_comment(stats);
-    // 注意事项：根据数据自动挑告警项
-    let mut warnings = Vec::new();
-    let late = stats.absent + stats.makeup;
-    if late > 0 {
-        warnings.push(format!("有 {late} 次未交/补交记录，下次记得按时完成"));
-    }
-    if stats.need_correct > stats.corrected {
-        warnings.push(format!(
-            "还有 {} 次错题订正未完成，建议假期重点复习",
-            stats.need_correct - stats.corrected
-        ));
-    }
-    if stats.exempt > 3 {
-        warnings.push("本学期免做次数偏多，注意保持作业节奏".to_string());
-    }
-
     let class_name = classes
         .iter()
         .find(|c| Some(c.id) == selected_class_id)
         .map(|c| c.name.clone())
         .unwrap_or_default();
-
-    SemesterReport {
-        student_name: stats.student_name.clone(),
-        student_id: stats.student_number.clone(),
-        class_name,
-        semester: "2026 春季学期".to_string(),
-        date: crate::report::semester_pdf::today_iso(),
-        overall_comment: overall,
-        dimensions: dims,
-        warnings,
-        trend_data: Vec::new(),
-    }
-}
-
-/// 根据聚合数据拼出“总评”段落的一句话与平均等级。
-fn make_comment(s: &StudentSemesterStat) -> String {
-    let sub_rate = if s.assignment_count > 0 {
-        s.submitted as f32 / s.assignment_count as f32 * 100.0
-    } else {
-        0.0
-    };
-    let cor_rate = if s.need_correct == 0 {
-        100.0
-    } else {
-        s.corrected as f32 / s.need_correct as f32 * 100.0
-    };
-    let grade = if s.avg_score >= 85.0 {
-        "A"
-    } else if s.avg_score >= 70.0 {
-        "B"
-    } else if s.avg_score >= 60.0 {
-        "C"
-    } else {
-        "D"
-    };
-    format!(
-        "本学期共完成作业 {} 次，提交率 {:.0}%，平均等级 {}。订正完成率 {:.0}%{}。整体表现{}。",
-        s.assignment_count,
-        sub_rate,
-        grade,
-        cor_rate,
-        if cor_rate >= 85.0 { "，做得很好" } else { "，还有提升空间" },
-        if s.avg_score >= 70.0 { "良好" } else { "需继续加油" }
-    )
+    crate::report::build_report(stats, dims, &class_name, assignments)
 }
 
 /// 中文字体默认路径：项目根目录的 SourceHanSans-Regular.ttf，
@@ -908,6 +842,13 @@ impl eframe::App for MyApp {
                         })
                         .collect();
                     // 只装进“当前激活的”班级标签（发起加载的那个标签）
+                    // 等第阈值取当前配置（老师可在 ./data/config.json 改划线），
+                    // 提前拷出来：下面要同时借用 self.tabs（可变）和 self.config。
+                    let grade_thresholds = self
+                        .config
+                        .as_ref()
+                        .map(|c| c.grade_thresholds)
+                        .unwrap_or_default();
                     let mut loaded_class_id: Option<i32> = None;
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         if let TabContent::Class { class_id } = tab.content {
@@ -925,9 +866,10 @@ impl eframe::App for MyApp {
                                 new_assignment_content: String::new(),
                                 new_assignment_exam_type: crate::db::ExamType::Regular,
                                 grid_scroll_x: 0.0,
-                                score_edits: HashMap::new(),
+                                edit_bufs: HashMap::new(),
                                 show_warning_detail: None,
                                 grid_state: Default::default(),
+                                grade_thresholds,
                             });
                         }
                     }
@@ -1012,6 +954,7 @@ impl eframe::App for MyApp {
                                         score: None,
                                         correction_status: "无需订正".to_string(),
                                         wrong_questions: None,
+                                        grade_level: None,
                                     });
                                     }
                                 }
