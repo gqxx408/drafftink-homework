@@ -9,11 +9,15 @@ import * as mock from './mock'
 import type {
   AssignmentDto,
   ClassDto,
+  KpMasteryView,
+  RedoResult,
+  ReviewItem,
   StudentDto,
   SubmissionDto,
   SubmissionDeltaDto,
   UserDto,
   WarningDto,
+  WrongQuestionDto,
   XlsxImportReportDto,
 } from '@/types'
 
@@ -124,4 +128,48 @@ export async function importStudents(
 ): Promise<XlsxImportReportDto> {
   if (!isTauri) return mock.importStudents(classId, xlsxBase64)
   return invoke('import_students', { classId, xlsxBase64 })
+}
+
+// ── 错题分析（crates/homework-core/src/mistake） ──
+
+/** 录一条错题：同时写错题表 + BKT 掌握度 + SM-2 复习队列（Rust 侧一个事务）。 */
+export async function addWrongQuestion(
+  studentId: number,
+  assignmentId: number,
+  kpId: number,
+  errorCause: string,
+  scoreLost: number,
+  questionHash?: string | null,
+): Promise<WrongQuestionDto> {
+  if (!isTauri)
+    return mock.addWrongQuestion(studentId, assignmentId, kpId, errorCause, scoreLost, questionHash)
+  return invoke('add_wrong_question', {
+    studentId,
+    assignmentId,
+    kpId,
+    errorCause,
+    scoreLost,
+    questionHash: questionHash ?? null,
+  })
+}
+
+/** 某生某科目的知识点掌握度（含沿树聚合的父级），学生画像页用。 */
+export async function getStudentMastery(
+  studentId: number,
+  subject: string,
+): Promise<KpMasteryView[]> {
+  if (!isTauri) return mock.studentMastery(studentId, subject)
+  return invoke('get_student_mastery', { studentId, subject })
+}
+
+/** 某班某日（默认今天）的复习队列，按学号排序。 */
+export async function getReviewQueue(classId: number, day?: string | null): Promise<ReviewItem[]> {
+  if (!isTauri) return mock.reviewQueue(classId, day)
+  return invoke('get_review_queue', { classId, day: day ?? null })
+}
+
+/** 重做一条复习题：通过 → 间隔放大，未过 → 归零；返回结果供就地刷新。 */
+export async function recordRedo(reviewId: number, passed: boolean): Promise<RedoResult> {
+  if (!isTauri) return mock.recordRedo(reviewId, passed)
+  return invoke('record_redo', { reviewId, passed })
 }

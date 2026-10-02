@@ -7,10 +7,14 @@ import type {
   AssignmentDto,
   ClassDto,
   FailedRowDto,
+  KpMasteryView,
+  RedoResult,
+  ReviewItem,
   StudentDto,
   SubmissionDto,
   UserDto,
   WarningDto,
+  WrongQuestionDto,
   XlsxImportReportDto,
 } from '@/types'
 
@@ -164,4 +168,152 @@ export async function importStudents(
   studentsMap[classId] = [...arr, ...added]
   const failedRows: FailedRowDto[] = []
   return { added: added.length, updated: 0, failed: 0, failedRows }
+}
+
+// ── 错题分析（浏览器预览用样例，形状与 Rust 返回一致） ──
+
+let reviewSeq = 500
+/** mock 复习队列：重做后真实出队/推进，页面交互可完整预览。 */
+const reviewStore: ReviewItem[] = [
+  {
+    reviewId: 501,
+    studentId: 1,
+    studentName: '张三',
+    kpId: 11,
+    kpName: '一元二次方程·判别式',
+    errorCause: 'concept',
+    questionHash: 'q-demo-1',
+    dueAt: '2026-10-01',
+    intervalDays: 1,
+    streak: 0,
+  },
+  {
+    reviewId: 502,
+    studentId: 2,
+    studentName: '李四',
+    kpId: 11,
+    kpName: '一元二次方程·判别式',
+    errorCause: 'compute',
+    questionHash: 'q-demo-2',
+    dueAt: '2026-09-28',
+    intervalDays: 3,
+    streak: 1,
+  },
+  {
+    reviewId: 503,
+    studentId: 3,
+    studentName: '王五',
+    kpId: 12,
+    kpName: '二次函数·图像平移',
+    errorCause: 'read',
+    questionHash: 'q-demo-3',
+    dueAt: '2026-10-01',
+    intervalDays: 1,
+    streak: 0,
+  },
+]
+
+export function reviewQueue(classId: number, day?: string | null): ReviewItem[] {
+  const due = day || new Date().toISOString().slice(0, 10)
+  const inClass = new Set(students(classId).map((s) => s.id))
+  return reviewStore
+    .filter((r) => inClass.has(r.studentId) && r.dueAt <= due)
+    .sort((a, b) => a.dueAt.localeCompare(b.dueAt))
+}
+
+export function recordRedo(reviewId: number, passed: boolean): RedoResult {
+  const idx = reviewStore.findIndex((r) => r.reviewId === reviewId)
+  if (idx < 0) throw new Error(`复习项不存在：${reviewId}`)
+  const r = reviewStore[idx]
+  if (passed) {
+    r.intervalDays = Math.max(1, Math.round(r.intervalDays * 2.5))
+    r.streak += 1
+  } else {
+    r.intervalDays = 1
+    r.streak = 0
+  }
+  r.dueAt = new Date(Date.now() + r.intervalDays * 86400000).toISOString().slice(0, 10)
+  const graduated = r.streak >= 2 && r.intervalDays >= 14
+  const pMastery = passed ? 0.62 : 0.31
+  if (graduated) reviewStore.splice(idx, 1)
+  return {
+    reviewId,
+    passed,
+    pMastery,
+    level: pMastery >= 0.85 ? '已掌握' : pMastery >= 0.6 ? '不稳定' : '未掌握',
+    intervalDays: r.intervalDays,
+    ease: 2.5,
+    dueAt: r.dueAt,
+    graduated,
+  }
+}
+
+export function studentMastery(studentId: number, subject: string): KpMasteryView[] {
+  const base = studentId === 3 ? 0.72 : 0.44
+  const leaves: KpMasteryView[] = [
+    {
+      kpId: 11,
+      kpName: '判别式',
+      parentId: 10,
+      pMastery: base,
+      attempts: 4,
+      level: base >= 0.85 ? '已掌握' : base >= 0.6 ? '不稳定' : '未掌握',
+      isSystemic: base < 0.5,
+    },
+    {
+      kpId: 12,
+      kpName: '配方法',
+      parentId: 10,
+      pMastery: Math.min(1, base + 0.18),
+      attempts: 2,
+      level: base + 0.18 >= 0.85 ? '已掌握' : base + 0.18 >= 0.6 ? '不稳定' : '未掌握',
+      isSystemic: false,
+    },
+  ]
+  const wsum = leaves.reduce((s, l) => s + Math.max(1, l.attempts), 0)
+  const agg = leaves.reduce((s, l) => s + l.pMastery * Math.max(1, l.attempts), 0) / wsum
+  return [
+    {
+      kpId: 10,
+      kpName: subject === '数学' ? '一元二次方程' : `${subject}·章节`,
+      parentId: null,
+      pMastery: agg,
+      attempts: leaves.reduce((s, l) => s + l.attempts, 0),
+      level: agg >= 0.85 ? '已掌握' : agg >= 0.6 ? '不稳定' : '未掌握',
+      isSystemic: false,
+    },
+    ...leaves,
+  ]
+}
+
+export function addWrongQuestion(
+  studentId: number,
+  assignmentId: number,
+  kpId: number,
+  errorCause: string,
+  scoreLost: number,
+  questionHash?: string | null,
+): WrongQuestionDto {
+  const stu = students(1).find((s) => s.id === studentId)
+  reviewStore.push({
+    reviewId: ++reviewSeq,
+    studentId,
+    studentName: stu?.name ?? `学生${studentId}`,
+    kpId,
+    kpName: kpId === 11 ? '一元二次方程·判别式' : '知识点',
+    errorCause,
+    questionHash: questionHash ?? `q-mock-${reviewSeq}`,
+    dueAt: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+    intervalDays: 1,
+    streak: 0,
+  })
+  return {
+    id: reviewSeq,
+    studentId,
+    assignmentId,
+    kpId,
+    questionHash: questionHash ?? '',
+    errorCause,
+    scoreLost,
+  }
 }

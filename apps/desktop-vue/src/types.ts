@@ -62,6 +62,84 @@ export interface SubmissionDeltaDto {
   value: string | null
 }
 
+// ── 错题分析模块（后端：crates/homework-core/src/mistake） ──
+
+/** 错因四值枚举：概念不懂 / 计算失误 / 审题偏差 / 粗心。空白题（blank）刻意不入枚举。 */
+export type ErrorCause = 'concept' | 'compute' | 'read' | 'careless'
+
+/** 错因四 pill：教师一眼点得出，`short` 是批改流里的最小点击目标。 */
+export const CAUSE_OPTIONS: { value: ErrorCause; short: string; label: string }[] = [
+  { value: 'concept', short: '概', label: '概念不懂' },
+  { value: 'compute', short: '算', label: '计算失误' },
+  { value: 'read', short: '审', label: '审题偏差' },
+  { value: 'careless', short: '粗', label: '粗心' },
+]
+
+/** 错因 → CSS 变量（组件里只写 var()，不硬编码色值）。 */
+export const CAUSE_COLOR: Record<ErrorCause, string> = {
+  concept: 'var(--cause-concept)',
+  compute: 'var(--cause-compute)',
+  read: 'var(--cause-read)',
+  careless: 'var(--cause-careless)',
+}
+
+/** 落库错因串（与 Rust `ErrorCause::as_str` 一致），非法值一律回落 careless。 */
+export function toErrorCause(v: string | null | undefined): ErrorCause {
+  const hit = CAUSE_OPTIONS.find((c) => c.value === v)
+  return hit ? hit.value : 'careless'
+}
+
+/** 学生 × 知识点掌握度视图（含沿知识点树加权聚合后的父级）。 */
+export interface KpMasteryView {
+  kpId: number
+  kpName: string
+  parentId: number | null
+  /** 掌握概率 0–1 */
+  pMastery: number
+  /** 该知识点出题次数（父节点 = 子节点加权） */
+  attempts: number
+  level: string // 已掌握 / 不稳定 / 未掌握
+  /** concept 错 ≥3 次且掌握度 <0.5 → 系统性薄弱，需要重讲而不是重做 */
+  isSystemic: boolean
+}
+
+/** 复习队列一条（SM-2 调度的待重做错题）。 */
+export interface ReviewItem {
+  reviewId: number
+  studentId: number
+  studentName: string
+  kpId: number
+  kpName: string
+  errorCause: string
+  questionHash: string
+  dueAt: string
+  intervalDays: number
+  streak: number
+}
+
+/** 本次重做的结果（Rust `RedoResult`）：只刷新被点掉的那一条，不整页重来。 */
+export interface RedoResult {
+  reviewId: number
+  passed: boolean
+  pMastery: number
+  level: string
+  intervalDays: number
+  ease: number
+  dueAt: string
+  graduated: boolean
+}
+
+/** 录入的错题（Rust `WrongQuestion`）+ 前端不关心的派生字段留空。 */
+export interface WrongQuestionDto {
+  id: number
+  studentId: number
+  assignmentId: number
+  kpId: number
+  questionHash: string
+  errorCause: string
+  scoreLost: number
+}
+
 // ── 阶段 1.5：登录 + 写入命令相关类型 ──
 
 /** 登录成功后返回的教师账号（不含 `passwordHash`）。 */

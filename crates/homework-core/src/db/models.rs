@@ -224,6 +224,37 @@ pub struct Submission {
     pub grade_level: Option<String>,
 }
 
+/// 知识点（对应 `knowledge_points` 表）。
+///
+/// 每科目一棵树：`parent_id` 指向父知识点（根节点为 `NULL`）。父知识点不单独出题，
+/// 其掌握度由子节点按出题次数加权聚合（见 [`crate::mistake::mastery`]）。
+#[allow(dead_code)]
+#[derive(Debug, Clone, FromRow)]
+pub struct KnowledgePoint {
+    pub id: i32,
+    pub subject: String,
+    pub parent_id: Option<i32>,
+    pub name: String,
+}
+
+/// 一条错题记录（对应 `wrong_questions` 表）。
+///
+/// - `error_cause`：`concept` / `compute` / `read` / `careless`（见 [`crate::mistake::ErrorCause`]）
+/// - `is_redo_passed`：`None` 未重做 / `Some(false)` 重做未过 / `Some(true)` 重做通过
+/// - `question_hash`：题干归一化指纹，支持「同题复发」追踪（复发 = 复习调度失败的直接证据）
+#[derive(Debug, Clone, FromRow)]
+pub struct WrongQuestion {
+    pub id: i32,
+    pub student_id: i32,
+    pub assignment_id: i32,
+    pub kp_id: i32,
+    pub question_hash: String,
+    pub error_cause: String,
+    pub score_lost: f64,
+    pub is_redo_passed: Option<bool>,
+    pub created_at: String,
+}
+
 /// 一次单元格字段改动（批量保存的原子单元）。
 ///
 /// 前端 dirty 矩阵里每一笔编辑都落成一个 `SubmissionDelta`，经 Tauri 命令

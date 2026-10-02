@@ -2,6 +2,7 @@ import { createRouter, createWebHashHistory } from 'vue-router'
 import ClassesView from '@/views/ClassesView.vue'
 import GradesView from '@/views/GradesView.vue'
 import WarningsView from '@/views/WarningsView.vue'
+import MistakeView from '@/views/MistakeView.vue'
 import LoginView from '@/views/LoginView.vue'
 import { store } from '@/store'
 
@@ -14,6 +15,7 @@ const router = createRouter({
     { path: '/classes', name: 'classes', component: ClassesView },
     { path: '/grades', name: 'grades', component: GradesView },
     { path: '/warnings', name: 'warnings', component: WarningsView },
+    { path: '/mistakes', name: 'mistakes', component: MistakeView },
   ],
 })
 

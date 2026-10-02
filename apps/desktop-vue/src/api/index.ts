@@ -14,4 +14,8 @@ export {
   deleteClass,
   createAssignment,
   importStudents,
+  addWrongQuestion,
+  getStudentMastery,
+  getReviewQueue,
+  recordRedo,
 } from './tauri'

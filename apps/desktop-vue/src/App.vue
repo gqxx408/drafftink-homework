@@ -38,6 +38,7 @@ async function doLogout() {
         <RouterLink to="/classes">班级</RouterLink>
         <RouterLink to="/grades">成绩矩阵</RouterLink>
         <RouterLink to="/warnings">预警</RouterLink>
+        <RouterLink to="/mistakes">错题</RouterLink>
       </nav>
       <span class="spacer" />
       <span v-if="store.currentUser" class="user">

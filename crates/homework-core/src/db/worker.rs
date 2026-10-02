@@ -973,6 +973,492 @@ async fn send(tx: &mpsc::Sender<DbEvent>, event: DbEvent) {
     }
 }
 
+// ─────────────────────────────────── 错题分析（P1 内核 / P2 复习调度） ───────────────────────────────────
+
+use crate::mistake::{
+    self, ErrorCause, KpMasteryView, QuestionType, RedoResult, ReviewItem,
+};
+use mistake::mastery::{params_for, update as mastery_update};
+
+/// 今天的 `YYYY-MM-DD`（用教师本地时区，避免 UTC 在凌晨把「明天」算成今天）。
+fn today_str() -> String {
+    chrono::Local::now().date_naive().format("%Y-%m-%d").to_string()
+}
+
+/// 核心写入（SQL 部分）：只接受一个具体连接。
+///
+/// 刻意**不做成 `Acquire` 泛型**：Tauri async command 要求整个 future 满足 `Send`，
+/// 泛型 `Acquire` 在调用链里会触发 rustc「implementation of `Acquire` is not
+/// general enough」的已知误报；具体化成 `&mut SqliteConnection` 后推导即恢复。
+/// 两条复用路径见 [`apply_mastery_tx`]（事务内）与 [`apply_mastery_pool`]（直连池）。
+async fn apply_mastery_conn(
+    conn: &mut sqlx::SqliteConnection,
+    student_id: i32,
+    kp_id: i32,
+    is_correct: bool,
+    error_cause: Option<ErrorCause>,
+    question_type: QuestionType,
+    at: &str,
+) -> anyhow::Result<f64> {
+    let params = params_for(error_cause, question_type);
+    let cur: Option<(f64, i32)> = sqlx::query_as::<_, (f64, i32)>(
+        "SELECT p_mastery, attempts FROM kp_mastery WHERE student_id = ? AND kp_id = ?",
+    )
+    .bind(student_id)
+    .bind(kp_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (p_old, attempts) = match cur {
+        Some((p, a)) => (p.clamp(0.0, 1.0), a.max(0)),
+        None => (params.p_init, 0),
+    };
+    let p_new = mastery_update(p_old, is_correct, &params);
+
+    // 「上次错误/上次正确」时间：只在首次写入该 (学生, 知识点) 时落值，
+    // 之后 COALESCE 保留原值，避免同一天多次练习把时间刷成最后一次。
+    if p_old == params.p_init && attempts == 0 {
+        sqlx::query(
+            "INSERT INTO kp_mastery (student_id, kp_id, p_mastery, attempts, last_error_at, last_correct_at)
+             VALUES (?, ?, ?, 1, ?, ?)",
+        )
+        .bind(student_id)
+        .bind(kp_id)
+        .bind(p_new)
+        .bind(if is_correct { None::<&str> } else { Some(at) })
+        .bind(if is_correct { Some(at) } else { None::<&str> })
+        .execute(&mut *conn)
+        .await?;
+    } else {
+        sqlx::query(
+            "UPDATE kp_mastery
+                SET p_mastery = ?,
+                    attempts = attempts + 1,
+                    last_error_at = CASE WHEN ? = 1 THEN last_error_at ELSE ? END,
+                    last_correct_at = CASE WHEN ? = 1 THEN ? ELSE last_correct_at END
+              WHERE student_id = ? AND kp_id = ?",
+        )
+        .bind(p_new)
+        .bind(is_correct)
+        .bind(if is_correct { "" } else { at })
+        .bind(is_correct)
+        .bind(if is_correct { at } else { "" })
+        .bind(student_id)
+        .bind(kp_id)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(p_new)
+}
+
+/// 事务内路径：录错题时把「错题行 + 掌握度 + 复习队列」绑进同一事务。
+async fn apply_mastery_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    student_id: i32,
+    kp_id: i32,
+    is_correct: bool,
+    error_cause: Option<ErrorCause>,
+    question_type: QuestionType,
+    at: &str,
+) -> anyhow::Result<f64> {
+    // DerefMut 强制转换会自动执行 `&mut Transaction` → `&mut SqliteConnection`，无需显式解引用。
+    apply_mastery_conn(
+        tx,
+        student_id,
+        kp_id,
+        is_correct,
+        error_cause,
+        question_type,
+        at,
+    )
+    .await
+}
+
+/// 连接池路径：重做单条复习题没有多表一致性要求，直接从池里拿连接。
+async fn apply_mastery_pool(
+    pool: &SqlitePool,
+    student_id: i32,
+    kp_id: i32,
+    is_correct: bool,
+    error_cause: Option<ErrorCause>,
+    question_type: QuestionType,
+    at: &str,
+) -> anyhow::Result<f64> {
+    let mut conn = pool.acquire().await?;
+    apply_mastery_conn(
+        &mut conn,
+        student_id,
+        kp_id,
+        is_correct,
+        error_cause,
+        question_type,
+        at,
+    )
+    .await
+}
+
+/// 录入一条错题：写 `wrong_questions` + 更新 `kp_mastery` + 自动入复习队列。
+///
+/// 全流程一个事务：三张表要么一起成，要么一起回滚（半条错题会让掌握度与队列对不上）。
+///
+/// `question_hash` 传 `None` 表示这条错题没录题干指纹（教师最低负担路径）。
+/// 空白题（`blank`）**不允许**入库——它是「没做」而非「做错」，走缺交/缺做预警，
+/// 混进错题库会把掌握度算法带偏（见 `docs/hw-tracker-wrong-question-analysis.md` 3.2）。
+pub(crate) async fn add_wrong_question(
+    pool: &SqlitePool,
+    student_id: i32,
+    assignment_id: i32,
+    kp_id: i32,
+    error_cause: ErrorCause,
+    score_lost: f64,
+    question_hash: Option<&str>,
+) -> anyhow::Result<WrongQuestion> {
+    let at = today_str();
+    let hash = question_hash.unwrap_or("").to_string();
+    let mut tx = pool.begin().await?;
+
+    sqlx::query(
+        "INSERT INTO wrong_questions
+             (student_id, assignment_id, kp_id, question_hash, error_cause, score_lost, is_redo_passed, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
+    )
+    .bind(student_id)
+    .bind(assignment_id)
+    .bind(kp_id)
+    .bind(&hash)
+    .bind(error_cause.as_str())
+    .bind(score_lost.max(0.0))
+    .bind(&at)
+    .execute(&mut *tx)
+    .await?;
+    let id: i32 = sqlx::query_scalar("SELECT last_insert_rowid()")
+        .fetch_one(&mut *tx)
+        .await?;
+
+    // 错 = 做错一题：掌握度按 BKT 往下走。
+    apply_mastery_tx(
+        &mut tx,
+        student_id,
+        kp_id,
+        /*is_correct=*/ false,
+        Some(error_cause),
+        QuestionType::Objective,
+        &at,
+    )
+    .await?;
+
+    // 入复习队列：错题录入日 + 1 天到期（`next_due_at` 见 mistake::scheduler）。
+    let due = mistake::scheduler::next_due_at(&at, 1);
+    sqlx::query(
+        "INSERT INTO review_schedule (student_id, question_hash, kp_id, ease, interval_days, due_at, streak)
+         VALUES (?, ?, ?, 2.5, 1, ?, 0)",
+    )
+    .bind(student_id)
+    .bind(&hash)
+    .bind(kp_id)
+    .bind(&due)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(WrongQuestion {
+        id,
+        student_id,
+        assignment_id,
+        kp_id,
+        question_hash: hash,
+        error_cause: error_cause.as_str().to_string(),
+        score_lost: score_lost.max(0.0),
+        is_redo_passed: None,
+        created_at: at,
+    })
+}
+
+/// 某生某知识点的掌握度视图（含沿知识点树向上加权聚合后的父级）。
+///
+/// 聚合规则（设计文档 3.1）：父知识点掌握度 = 子节点掌握度按「该子 kp 出题次数」的加权平均。
+/// 返回顺序：先父后子，同级按知识点名称排，前端照序即可渲染成树。
+pub(crate) async fn get_student_mastery(
+    pool: &SqlitePool,
+    student_id: i32,
+    subject: &str,
+) -> anyhow::Result<Vec<KpMasteryView>> {
+    #[derive(Debug, sqlx::FromRow)]
+    struct KpRow {
+        id: i32,
+        name: String,
+        parent_id: Option<i32>,
+    }
+    let kps: Vec<KpRow> = sqlx::query_as::<_, KpRow>(
+        "SELECT id, name, parent_id FROM knowledge_points WHERE subject = ?",
+    )
+    .bind(subject)
+    .fetch_all(pool)
+    .await?;
+
+    #[derive(Debug, sqlx::FromRow)]
+    struct MRow {
+        kp_id: i32,
+        p_mastery: f64,
+        attempts: i32,
+    }
+    let rows: Vec<MRow> = sqlx::query_as::<_, MRow>(
+        "SELECT m.kp_id, m.p_mastery, m.attempts
+           FROM kp_mastery m
+           JOIN knowledge_points k ON k.id = m.kp_id
+          WHERE m.student_id = ? AND k.subject = ?",
+    )
+    .bind(student_id)
+    .bind(subject)
+    .fetch_all(pool)
+    .await?;
+
+    // 同一 kp 的 concept 类错题次数 → 系统性薄弱判定
+    let concept_counts: std::collections::HashMap<i32, usize> = sqlx::query_as::<_, (i32, i64)>(
+        "SELECT w.kp_id, COUNT(*)
+           FROM wrong_questions w
+           JOIN knowledge_points k ON k.id = w.kp_id
+          WHERE w.student_id = ? AND k.subject = ? AND w.error_cause = 'concept'
+          GROUP BY w.kp_id",
+    )
+    .bind(student_id)
+    .bind(subject)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|(kp_id, c)| (kp_id, c as usize))
+    .collect();
+
+    let mut by_kp: std::collections::HashMap<i32, (f64, i32)> = std::collections::HashMap::new();
+    for r in rows {
+        by_kp.insert(r.kp_id, (r.p_mastery.clamp(0.0, 1.0), r.attempts.max(0)));
+    }
+
+    // 铺行规则：练过（有掌握度记录）的知识点必定占行；父知识点（章节）即使自己没有掌握度记录
+    // 也要占行——它的值来自子节点的加权聚合，缺行的话前端根本看不到章节水位。
+    let mut views: Vec<KpMasteryView> = Vec::new();
+    for kp in kps.iter() {
+        let Some((p, attempts)) = by_kp.get(&kp.id).copied() else {
+            if kp.parent_id.is_some() {
+                continue; // 没练过的叶知识点不占行，避免空行刷屏
+            }
+            views.push(KpMasteryView {
+                kp_id: kp.id,
+                kp_name: kp.name.clone(),
+                parent_id: kp.parent_id,
+                p_mastery: mistake::mastery::P_INIT,
+                attempts: 0,
+                level: mistake::mastery::level_of(mistake::mastery::P_INIT).label(),
+                is_systemic: false,
+            });
+            continue;
+        };
+        let concept_errors = concept_counts.get(&kp.id).copied().unwrap_or(0);
+        views.push(KpMasteryView {
+            kp_id: kp.id,
+            kp_name: kp.name.clone(),
+            parent_id: kp.parent_id,
+            p_mastery: p,
+            attempts,
+            level: mistake::mastery::level_of(p).label(),
+            is_systemic: mistake::mastery::is_systemic(concept_errors, p),
+        });
+    }
+
+    // 父知识点：直接被子节点加权平均覆盖（父节点自己不写 p_mastery）。
+    // 注意这里遍历的是**父** kp（`parent_id IS NULL` 的那些），子节点由 `v.parent_id` 反查。
+    for kp in kps.iter().filter(|k| k.parent_id.is_none()) {
+        let children: Vec<(f64, i32)> = views
+            .iter()
+            .filter(|v| Some(kp.id) == v.parent_id)
+            .map(|v| (v.p_mastery, v.attempts))
+            .collect();
+        if children.is_empty() {
+            continue; // 子节点一个都没练过 → 保持先验 0.2，别把章节显示成 0
+        }
+        let (sum, wsum): (f64, f64) = children
+            .into_iter()
+            .map(|(p, a)| (p, (a.max(1)) as f64))
+            .fold((0.0, 0.0), |(s, w), (p, ww)| (s + p * ww, w + ww));
+        let agg = if wsum <= 0.0 { 0.0 } else { sum / wsum };
+        // 找到第一个子节点的 parent_id 位置做原地替换，保持「父在前」的顺序
+        if let Some(pos) = views.iter().position(|v| v.kp_id == kp.id) {
+            views[pos].p_mastery = agg;
+            views[pos].level = mistake::mastery::level_of(agg).label();
+        }
+    }
+    views.sort_by(|a, b| {
+        let pa = a.parent_id.is_none();
+        let pb = b.parent_id.is_none();
+        pa.cmp(&pb).then(a.kp_id.cmp(&b.kp_id))
+    });
+    Ok(views)
+}
+
+/// 今日复习队列：某班在 `day`（`YYYY-MM-DD`，传今天即可）该重做的错题，按学号排序。
+pub(crate) async fn get_review_queue(
+    pool: &SqlitePool,
+    class_id: i32,
+    day: &str,
+) -> anyhow::Result<Vec<ReviewItem>> {
+    #[derive(Debug, sqlx::FromRow)]
+    struct Row {
+        review_id: i32,
+        student_id: i32,
+        student_name: String,
+        kp_id: i32,
+        kp_name: String,
+        question_hash: String,
+        due_at: String,
+        interval_days: i32,
+        streak: i32,
+    }
+    let rows: Vec<Row> = sqlx::query_as::<_, Row>(
+        "SELECT r.id AS review_id, r.student_id, s.name AS student_name,
+                r.kp_id, k.name AS kp_name, r.question_hash,
+                r.due_at, r.interval_days, r.streak
+           FROM review_schedule r
+           JOIN students s ON s.id = r.student_id
+           JOIN knowledge_points k ON k.id = r.kp_id
+          WHERE s.class_id = ? AND r.due_at <= ?
+          ORDER BY s.student_number, r.due_at",
+    )
+    .bind(class_id)
+    .bind(day)
+    .fetch_all(pool)
+    .await?;
+
+    // 错因不存复习队列（表里没有这列），按 (学生, 知识点, 题干指纹) 回溯最新一条错题。
+    let causes: std::collections::HashMap<(i32, i32, String), String> = sqlx::query_as::<_, (i32, i32, String, String)>(
+        "SELECT w.student_id, w.kp_id, COALESCE(w.question_hash, ''), w.error_cause
+           FROM wrong_questions w
+           JOIN students s ON s.id = w.student_id
+          WHERE s.class_id = ?",
+    )
+    .bind(class_id)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|(a, b, c, d)| ((a, b, c), d))
+    .collect();
+
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let key = (r.student_id, r.kp_id, r.question_hash.clone());
+            let error_cause = causes
+                .get(&key)
+                .cloned()
+                .or_else(|| causes.get(&(r.student_id, r.kp_id, String::new())).cloned())
+                .unwrap_or_else(|| "careless".to_string());
+            ReviewItem {
+                review_id: r.review_id,
+                student_id: r.student_id,
+                student_name: r.student_name,
+                kp_id: r.kp_id,
+                kp_name: r.kp_name,
+                error_cause,
+                question_hash: r.question_hash,
+                due_at: r.due_at,
+                interval_days: r.interval_days,
+                streak: r.streak,
+            }
+        })
+        .collect())
+}
+
+/// 重做一条复习题：`passed` 决定 SM-2 走向（通过则间隔放大，未过则归零）。
+///
+/// 一次做三件事：更新（或删除已毕业的）复习项、回写错题的 `is_redo_passed`、
+/// 按 BKT 更新该知识点掌握度。返回更新后的掌握度与下次间隔供前端刷新那一格。
+pub(crate) async fn record_redo(
+    pool: &SqlitePool,
+    review_id: i32,
+    passed: bool,
+) -> anyhow::Result<RedoResult> {
+    let row: Option<(i32, i32, String, f64, i32, i32)> = sqlx::query_as::<_, (i32, i32, String, f64, i32, i32)>(
+        "SELECT student_id, kp_id, question_hash, ease, interval_days, streak
+           FROM review_schedule WHERE id = ?",
+    )
+    .bind(review_id)
+    .fetch_optional(pool)
+    .await?;
+    let (student_id, kp_id, hash, ease, interval_days, streak) =
+        row.ok_or_else(|| anyhow::anyhow!("复习项不存在（id={review_id}）"))?;
+
+    let today = today_str();
+    let state = mistake::scheduler::Sm2State {
+        ease: if ease.is_finite() { ease } else { 2.5 },
+        interval_days: interval_days.max(1),
+        streak,
+    };
+    let next = if passed {
+        mistake::scheduler::after_pass(state)
+    } else {
+        mistake::scheduler::after_fail(state)
+    };
+    let due = mistake::scheduler::next_due_at(&today, next.interval_days);
+
+    if mistake::scheduler::graduated(next) {
+        // 出队：连续 ≥2 次通过且间隔 ≥14 天，这条错题从复习队列毕业。
+        sqlx::query("DELETE FROM review_schedule WHERE id = ?")
+            .bind(review_id)
+            .execute(pool)
+            .await?;
+    } else {
+        sqlx::query(
+            "UPDATE review_schedule
+                SET ease = ?, interval_days = ?, due_at = ?, streak = ?
+              WHERE id = ?",
+        )
+        .bind(next.ease)
+        .bind(next.interval_days)
+        .bind(&due)
+        .bind(next.streak)
+        .bind(review_id)
+        .execute(pool)
+        .await?;
+    }
+
+    // 回写这条错题（按题干指纹取最新一条）的重做结果；NULL 指纹用 SQLite 的 `IS` 做空值安全比较。
+    let hash_param = if hash.is_empty() { None::<String> } else { Some(hash.clone()) };
+    sqlx::query(
+        "UPDATE wrong_questions SET is_redo_passed = ?
+          WHERE id = (SELECT id FROM wrong_questions
+                       WHERE student_id = ? AND kp_id = ? AND question_hash IS ?
+                       ORDER BY id DESC LIMIT 1)",
+    )
+    .bind(if passed { 1i32 } else { 0i32 })
+    .bind(student_id)
+    .bind(kp_id)
+    .bind(hash_param)
+    .execute(pool)
+    .await?;
+
+    // 通过 = 这题会了（BKT 往上涨）；未过 = 又错一次（往下走，且不再叠加概念修正）。
+    let p_new = apply_mastery_pool(
+        pool,
+        student_id,
+        kp_id,
+        passed,
+        None,
+        QuestionType::Objective,
+        &today,
+    )
+    .await?;
+
+    Ok(RedoResult {
+        review_id,
+        passed,
+        p_mastery: p_new,
+        level: mistake::mastery::level_of(p_new).label(),
+        interval_days: next.interval_days,
+        ease: next.ease,
+        due_at: due.clone(),
+        graduated: mistake::scheduler::graduated(next),
+    })
+}
+
 /// 只测纯函数（不碰数据库，任何机器上都能跑）。
 #[cfg(test)]
 mod tests {

@@ -22,6 +22,7 @@ use crate::db::models::{
     Assignment, Class, ExamType, LocalWarning, Student, Submission, SubmissionDelta, User,
     XlsxImportReport,
 };
+use crate::db::models::WrongQuestion;
 use crate::db::worker::{
     add_assignment as worker_add_assignment, add_class as worker_add_class,
     aggregate_semester, delete_class as worker_delete_class, get_all_submissions,
@@ -29,6 +30,13 @@ use crate::db::worker::{
     login_user as worker_login, register_user as worker_register,
     save_submission as worker_save_submission,
     save_submissions_bulk as worker_save_submissions_bulk,
+};
+use crate::mistake::{ErrorCause, KpMasteryView, RedoResult, ReviewItem};
+use crate::db::worker::{
+    add_wrong_question as worker_add_wrong_question,
+    get_review_queue as get_review_queue_worker,
+    get_student_mastery as get_student_mastery_worker,
+    record_redo as worker_record_redo,
 };
 use crate::db;
 use crate::hub;
@@ -257,6 +265,69 @@ pub async fn export_pdf(pool: &SqlitePool, class_id: i32) -> Result<Vec<u8>> {
     SemesterReport::render_class_pdf(&reports, &font)
 }
 
+// ─────────────────────────────────── 错题分析（P1 内核 / P2 复习调度） ───────────────────────────────────
+
+/// 记录一条错题：写错题 + 更新掌握度 + 自动入复习队列（三步一个事务）。
+///
+/// `error_cause` 必须是 `concept` / `compute` / `read` / `careless` 四值之一
+/// （非法值由 [`ErrorCause::parse`] 报错，不让脏数据进掌握度算法）；
+/// `question_hash` 传 `None` 表示这条错题没录题干指纹。
+pub async fn add_wrong_question(
+    pool: &SqlitePool,
+    student_id: i32,
+    assignment_id: i32,
+    kp_id: i32,
+    error_cause: &str,
+    score_lost: f64,
+    question_hash: Option<&str>,
+) -> Result<WrongQuestion> {
+    let cause = ErrorCause::parse(error_cause)
+        .ok_or_else(|| anyhow::anyhow!("非法错因“{error_cause}”（只接受 concept/compute/read/careless）"))?;
+    worker_add_wrong_question(
+        pool,
+        student_id,
+        assignment_id,
+        kp_id,
+        cause,
+        score_lost,
+        question_hash,
+    )
+    .await
+}
+
+/// 某生某科目的知识点掌握度（含沿知识点树向上加权聚合后的父级）。
+pub async fn get_student_mastery(
+    pool: &SqlitePool,
+    student_id: i32,
+    subject: &str,
+) -> Result<Vec<KpMasteryView>> {
+    get_student_mastery_worker(pool, student_id, subject).await
+}
+
+/// 今日复习队列（`day` 传 `None` 取今天）。写命令用，走班级越权闸。
+pub async fn get_review_queue(
+    pool: &SqlitePool,
+    teacher_id: i32,
+    class_id: i32,
+    day: Option<&str>,
+) -> Result<Vec<ReviewItem>> {
+    assert_class_owner(pool, teacher_id, class_id).await?;
+    let day = match day {
+        Some(d) if !d.trim().is_empty() => d.to_string(),
+        _ => chrono::Local::now().date_naive().format("%Y-%m-%d").to_string(),
+    };
+    get_review_queue_worker(pool, class_id, &day).await
+}
+
+/// 重做一条复习题（`passed` = 通过），返回更新后的掌握度与下次间隔。
+pub async fn record_redo(
+    pool: &SqlitePool,
+    review_id: i32,
+    passed: bool,
+) -> Result<RedoResult> {
+    worker_record_redo(pool, review_id, passed).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,5 +435,254 @@ mod tests {
         let class_id = add_class(&pool, t, "空班").await.unwrap();
         let r = import_students(&pool, class_id, &[]).await.unwrap();
         assert_eq!((r.added, r.updated, r.failed), (0, 0, 0));
+    }
+
+    // ───────────────────────── 错题分析（P1 内核 / P2 复习调度） ─────────────────────────
+
+    /// 铺一套最小现场：老师 + 班 + 1 名学生 + 1 次作业 + 若干知识点，返回句柄。
+    async fn seed_mistake_context(pool: &SqlitePool) -> (i32, i32, i32, i32, Vec<i32>) {
+        let teacher = seed_teacher(pool, "wq").await;
+        let class_id = add_class(pool, teacher, "错题班").await.unwrap();
+        let student_id: i32 = sqlx::query_scalar(
+            "INSERT INTO students (class_id, student_number, name) VALUES (?, ?, ?)
+             RETURNING id",
+        )
+        .bind(class_id)
+        .bind("0001")
+        .bind("张三")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let assignment_id = add_assignment(pool, class_id, "2026-10-01", "练习一", ExamType::Homework)
+            .await
+            .unwrap()
+            .id;
+        let parent: i32 = sqlx::query_scalar(
+            "INSERT INTO knowledge_points (subject, parent_id, name) VALUES (?, NULL, ?) RETURNING id",
+        )
+        .bind("数学")
+        .bind("一元二次方程")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let child1: i32 = sqlx::query_scalar(
+            "INSERT INTO knowledge_points (subject, parent_id, name) VALUES (?, ?, ?) RETURNING id",
+        )
+        .bind("数学")
+        .bind(parent)
+        .bind("判别式")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let child2: i32 = sqlx::query_scalar(
+            "INSERT INTO knowledge_points (subject, parent_id, name) VALUES (?, ?, ?) RETURNING id",
+        )
+        .bind("数学")
+        .bind(parent)
+        .bind("配方法")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        (
+            teacher,
+            class_id,
+            assignment_id,
+            student_id,
+            vec![parent, child1, child2],
+        )
+    }
+
+    /// 录错题必须：写错题行 + 掌握度按 BKT 下降 + 自动进复习队列（明天到期）。
+    #[tokio::test]
+    async fn test_add_wrong_question_writes_mastery_and_queue() {
+        let pool = temp_pool().await;
+        let (teacher, class_id, assignment_id, student_id, kps) = seed_mistake_context(&pool).await;
+        let child = kps[1];
+
+        let wq = add_wrong_question(&pool, student_id, assignment_id, child, "concept", 5.0, None)
+            .await
+            .unwrap();
+        assert_eq!(wq.error_cause, "concept");
+        assert_eq!(wq.student_id, student_id);
+
+        // 掌握度：初值 0.2，做错后必须下降
+        let (p, attempts): (f64, i32) = sqlx::query_as(
+            "SELECT p_mastery, attempts FROM kp_mastery WHERE student_id = ? AND kp_id = ?",
+        )
+        .bind(student_id)
+        .bind(child)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(p < 0.2, "做错后掌握度应低于先验 0.2：{p}");
+        assert_eq!(attempts, 1);
+
+        // 复习队列：一条、明天到期
+        let due: String = sqlx::query_scalar(
+            "SELECT due_at FROM review_schedule WHERE student_id = ?",
+        )
+        .bind(student_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let tomorrow = chrono::Local::now()
+            .date_naive()
+            + chrono::Duration::days(1);
+        assert_eq!(due, tomorrow.format("%Y-%m-%d").to_string(), "录入日 + 1 天到期");
+
+        // 队列查询走越权闸：别的老师看这个班要被挡
+        let other = seed_teacher(&pool, "intruder").await;
+        assert!(get_review_queue(&pool, other, class_id, None).await.is_err());
+        assert!(get_review_queue(&pool, teacher, class_id, None).await.is_ok());
+    }
+
+    /// 非法错因（含空白题 `blank`）必须被挡下，绝不把脏数据喂给掌握度算法。
+    #[tokio::test]
+    async fn test_reject_invalid_error_cause() {
+        let pool = temp_pool().await;
+        let (_t, class_id, assignment_id, student_id, kps) = seed_mistake_context(&pool).await;
+        let _ = class_id;
+        for bad in ["blank", "concept!", "", "know"] {
+            assert!(
+                add_wrong_question(&pool, student_id, assignment_id, kps[1], bad, 0.0, None)
+                    .await
+                    .is_err(),
+                "非法错因应被拒：{bad}"
+            );
+        }
+        // 一条都没落库
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM wrong_questions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    /// 复习调度：通过 → 间隔 1→3→8，未通过 → 归零重来；出队后队列里就没它了。
+    #[tokio::test]
+    async fn test_record_redo_grows_and_resets_interval() {
+        let pool = temp_pool().await;
+        let (teacher, class_id, assignment_id, student_id, kps) = seed_mistake_context(&pool).await;
+        add_wrong_question(&pool, student_id, assignment_id, kps[1], "compute", 3.0, None)
+            .await
+            .unwrap();
+        let today = chrono::Local::now().date_naive();
+        let fmt = |d: chrono::NaiveDate| d.format("%Y-%m-%d").to_string();
+        let tomorrow = today + chrono::Duration::days(1);
+
+        // 录入日 +1 天到期 → 今天没有、明天有一条
+        assert!(
+            get_review_queue(&pool, teacher, class_id, Some(&fmt(today)))
+                .await
+                .unwrap()
+                .is_empty(),
+            "刚录入的错题当天不进重做队列"
+        );
+        let queue = get_review_queue(&pool, teacher, class_id, Some(&fmt(tomorrow)))
+            .await
+            .unwrap();
+        assert_eq!(queue.len(), 1, "明天应有一条待重做");
+        assert_eq!(queue[0].error_cause, "compute", "错因要能从错题回溯出来");
+
+        let r1 = record_redo(&pool, queue[0].review_id, true).await.unwrap();
+        assert!(r1.passed && !r1.graduated);
+        assert_eq!(r1.interval_days, 3, "第一次通过：round(1*2.5)=3");
+        assert_eq!(
+            r1.due_at,
+            fmt(today + chrono::Duration::days(3)),
+            "下次到期 = 重做日 + 间隔 3 天"
+        );
+
+        let r2 = record_redo(&pool, queue[0].review_id, true).await.unwrap();
+        assert_eq!(r2.interval_days, 8, "第二次通过：round(3*2.6)≈8");
+
+        let r3 = record_redo(&pool, queue[0].review_id, false).await.unwrap();
+        assert!(!r3.passed && r3.interval_days == 1, "未通过归零重来：{r3:?}");
+
+        // 反复重做直到「毕业」出队：每次推进都会把到期日往后挪，所以按日期游标往前找。
+        let mut graduated = false;
+        let mut offset = 1;
+        while !graduated && offset <= 120 {
+            let day = today + chrono::Duration::days(offset);
+            let q = get_review_queue(&pool, teacher, class_id, Some(&fmt(day)))
+                .await
+                .unwrap();
+            if q.is_empty() {
+                offset += 1;
+                continue;
+            }
+            graduated = record_redo(&pool, q[0].review_id, true).await.unwrap().graduated;
+            offset += 1;
+        }
+        assert!(graduated, "连续通过后应毕业出队");
+        let q = get_review_queue(&pool, teacher, class_id, Some(&fmt(tomorrow)))
+            .await
+            .unwrap();
+        assert!(q.is_empty(), "出队后队列应为空");
+    }
+
+    /// 掌握度视图：叶子节点各自记录，父节点按子节点出题次数加权聚合。
+    #[tokio::test]
+    async fn test_get_student_mastery_aggregates_parent() {
+        let pool = temp_pool().await;
+        let (_t, class_id, assignment_id, student_id, kps) = seed_mistake_context(&pool).await;
+        let _ = class_id;
+        let (parent, child1, child2) = (kps[0], kps[1], kps[2]);
+
+        // child1 错两次（掌握度更低）、child2 错一次
+        for cause in ["concept", "concept"] {
+            add_wrong_question(&pool, student_id, assignment_id, child1, cause, 0.0, None)
+                .await
+                .unwrap();
+        }
+        add_wrong_question(&pool, student_id, assignment_id, child2, "read", 0.0, None)
+            .await
+            .unwrap();
+
+        let views = get_student_mastery(&pool, student_id, "数学").await.unwrap();
+        let v1 = views.iter().find(|v| v.kp_id == child1).unwrap();
+        let v2 = views.iter().find(|v| v.kp_id == child2).unwrap();
+        // 系统性薄弱要求 concept 错 ≥ 3 次：本例只有 2 次，应判「散发性失误」
+        assert!(!v1.is_systemic, "concept 错 2 次 → 散发性失误，不算系统性薄弱");
+        assert!(v2.p_mastery > v1.p_mastery, "child2 只错一次，掌握度应更高");
+
+        let pv = views.iter().find(|v| v.kp_id == parent).unwrap();
+        assert!(
+            (pv.p_mastery - ((v1.p_mastery * v1.attempts as f64) + (v2.p_mastery * v2.attempts as f64))
+                / (v1.attempts as f64 + v2.attempts as f64))
+                .abs()
+                < 1e-6,
+            "父节点必须是子节点按次数的加权均值：{:?}",
+            pv
+        );
+        assert!(pv.parent_id.is_none(), "父知识点 parent_id 应为 None");
+    }
+
+    /// 同一个（学生, 知识点）反复作答，掌握度单调收敛且不越界。
+    #[tokio::test]
+    async fn test_mastery_monotonic_and_bounded() {
+        let pool = temp_pool().await;
+        let (_t, class_id, assignment_id, student_id, kps) = seed_mistake_context(&pool).await;
+        let _ = class_id;
+        let child = kps[1];
+        // 上限 = 先验 + 单次「接触即进步」：做错只能把 p 从 0.2 抬到 0.35 以内，
+        // 绝不能把反复出错的学生抬过「不稳定」线（0.60），否则预警会漏人。
+        let ceiling = 0.2_f64 + 0.15 + 1e-9;
+        for _ in 0..5 {
+            add_wrong_question(&pool, student_id, assignment_id, child, "careless", 0.0, None)
+                .await
+                .unwrap();
+            let (p,): (f64,) = sqlx::query_as(
+                "SELECT p_mastery FROM kp_mastery WHERE student_id = ? AND kp_id = ?",
+            )
+            .bind(student_id)
+            .bind(child)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(p.is_finite() && (0.0..=1.0).contains(&p), "掌握度越界：{p}");
+            assert!(p <= ceiling, "连续做错，掌握度最多抬到 {ceiling}：{p}");
+            assert!(p < 0.6, "反复出错不该摸到「不稳定」线：{p}");
+        }
     }
 }

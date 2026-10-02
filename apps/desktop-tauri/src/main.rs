@@ -14,7 +14,8 @@
 
 use base64::Engine;
 use homework_core::commands::facade;
-use homework_core::db::models::{ExamType, User};
+use homework_core::db::models::{ExamType, User, WrongQuestion};
+use homework_core::mistake::{KpMasteryView, RedoResult, ReviewItem};
 use serde::Serialize;
 use sqlx::SqlitePool;
 use std::sync::Mutex;
@@ -409,6 +410,100 @@ async fn delete_class(state: State<'_, AppState>, class_id: i32) -> Result<(), S
         .map_err(|e| e.to_string())
 }
 
+// ───────────────────────────── 错题分析（P1 内核 / P2 复习调度） ─────────────────────────────
+
+/// 录进错题库的一条错题（对应 `homework_core::db::models::WrongQuestion`）。
+///
+/// 只回传前端马上要用的字段（id / 知识点 / 错因 / 指纹），`created_at` 这类留存的流水字段不外发。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WrongQuestionDto {
+    id: i32,
+    student_id: i32,
+    assignment_id: i32,
+    kp_id: i32,
+    question_hash: String,
+    error_cause: String,
+    score_lost: f64,
+}
+
+fn to_wrong_question_dto(w: WrongQuestion) -> WrongQuestionDto {
+    WrongQuestionDto {
+        id: w.id,
+        student_id: w.student_id,
+        assignment_id: w.assignment_id,
+        kp_id: w.kp_id,
+        question_hash: w.question_hash,
+        error_cause: w.error_cause,
+        score_lost: w.score_lost,
+    }
+}
+
+/// 录入一条错题：写错题 + 更新掌握度（BKT）+ 自动入复习队列，三件事一个事务。
+///
+/// `error_cause` 必须是 concept/compute/read/careless 四值之一，非法值直接报错，
+/// 不让脏数据喂给掌握度算法；归属由 student/assignment 的外键约束兜底。
+#[tauri::command(rename_all = "camelCase")]
+async fn add_wrong_question(
+    state: State<'_, AppState>,
+    student_id: i32,
+    assignment_id: i32,
+    kp_id: i32,
+    error_cause: String,
+    score_lost: Option<f64>,
+    question_hash: Option<String>,
+) -> Result<WrongQuestionDto, String> {
+    facade::add_wrong_question(
+        &state.pool,
+        student_id,
+        assignment_id,
+        kp_id,
+        &error_cause,
+        score_lost.unwrap_or(0.0),
+        question_hash.as_deref(),
+    )
+    .await
+    .map(to_wrong_question_dto)
+    .map_err(|e| e.to_string())
+}
+
+/// 某生某科目的知识点掌握度（含父知识点按子节点加权聚合后的值）。
+#[tauri::command(rename_all = "camelCase")]
+async fn get_student_mastery(
+    state: State<'_, AppState>,
+    student_id: i32,
+    subject: String,
+) -> Result<Vec<KpMasteryView>, String> {
+    facade::get_student_mastery(&state.pool, student_id, &subject)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 今日复习队列：某班当天该重做的错题（默认取今天；`day` 传 `YYYY-MM-DD` 可预览其它天）。
+#[tauri::command(rename_all = "camelCase")]
+async fn get_review_queue(
+    state: State<'_, AppState>,
+    class_id: i32,
+    day: Option<String>,
+) -> Result<Vec<ReviewItem>, String> {
+    let teacher_id = current_teacher_id(&state)?;
+    facade::get_review_queue(&state.pool, teacher_id, class_id, day.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 重做一条复习题：`passed` = 通过。返回更新后的掌握度 / 下次间隔 / 是否已出队。
+#[tauri::command(rename_all = "camelCase")]
+async fn record_redo(
+    state: State<'_, AppState>,
+    review_id: i32,
+    passed: bool,
+) -> Result<RedoResult, String> {
+    facade::record_redo(&state.pool, review_id, passed)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 // ───────────────────────────── 启动 ─────────────────────────────
 
 fn main() {
@@ -447,7 +542,12 @@ fn main() {
             create_class,
             create_assignment,
             import_students,
-            delete_class
+            delete_class,
+            // 错题分析（P1 内核 + P2 复习调度）
+            add_wrong_question,
+            get_student_mastery,
+            get_review_queue,
+            record_redo
         ])
         .run(tauri::generate_context!())
         .expect("error while running drafftink tauri application");
