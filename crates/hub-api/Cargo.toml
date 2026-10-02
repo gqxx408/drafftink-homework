@@ -17,6 +17,9 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
 tracing = "0.1"
 
 [dev-dependencies]
+# full_pipeline.rs（自 egui 桌面版迁入的中枢链路 e2e）：直连 hub-sdk 客户端 + 口令哈希
+hub-sdk = { workspace = true }
+bcrypt = "0.15"
 jsonwebtoken = "9" # 造攻击 token（错 secret/过期/篡改）以便正向验证鉴权逻辑
 serde_json = { workspace = true }
 tempfile = "3"

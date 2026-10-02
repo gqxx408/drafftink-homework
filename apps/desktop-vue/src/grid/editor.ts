@@ -3,7 +3,8 @@
 // 设计要点（对齐 spec）：
 // - 所有编辑只写 `editor.dirty`（前端本地覆盖层），点「保存」才批量 invoke。
 // - 单格四字段：status / score / grade / correction；等第与成绩并存，绝不互相覆盖。
-// - 成绩联动等第：仅当等第原本为空时，按 GRADE_THRESHOLDS 自动带出，不覆盖手填值。
+// - 等第**不**随成绩自动联动（用户要求：录分只录分，等第留给老师手选）；gradeFromScore
+//   阈值保留为导出常量，将来若加「自动等第」开关可复用。
 // - 撤销/重做基于 before/after 快照；保存成功后清空 undo/redo（落库不可反悔）。
 // - 键盘两态：navigating（格子选中，无控件激活）/ editing（控件激活）。
 //   进入编辑后 activeField 保持不变，保证「85 Enter 92 Enter」连续打分流水线。
@@ -202,14 +203,6 @@ export function applyEdit(
   const d = { ...(editor.dirty[key] ?? {}) }
   d[field] = value
   const entries: UndoEntry[] = [{ key, field, before, after: value }]
-  // 成绩联动等第（仅当等第原本为空、且成绩为数字）
-  if (field === 'score' && value.trim() !== '') {
-    const g = gradeFromScore(value)
-    if (g && !cur.grade) {
-      d.grade = g
-      entries.push({ key, field: 'grade', before: cur.grade, after: g })
-    }
-  }
   editor.dirty[key] = d
   if (opts?.recordUndo !== false) pushUndo(opts?.label ?? '编辑', entries)
 }
@@ -410,14 +403,6 @@ export function batchMark(rect: SelectionRect, field: CellField, value: string, 
       const d = { ...(editor.dirty[key] ?? {}) }
       d[field] = value
       entries.push({ key, field, before: cur, after: value })
-      // 成绩联动等第
-      if (field === 'score' && value.trim() !== '') {
-        const g = gradeFromScore(value)
-        if (g && !effective(sid, aid).grade) {
-          d.grade = g
-          entries.push({ key, field: 'grade', before: effective(sid, aid).grade, after: g })
-        }
-      }
       editor.dirty[key] = d
     }
   }
@@ -453,11 +438,6 @@ export function fillDown(col: number): void {
     const d = { ...(editor.dirty[key] ?? {}) }
     d.score = src
     entries.push({ key, field: 'score', before: cur, after: src })
-    const g = gradeFromScore(src)
-    if (g && !effective(sid, aid).grade) {
-      d.grade = g
-      entries.push({ key, field: 'grade', before: effective(sid, aid).grade, after: g })
-    }
     editor.dirty[key] = d
   }
   pushUndo('向下填充', entries)
@@ -512,11 +492,6 @@ export function applyPaste(text: string): void {
       const d = { ...(editor.dirty[key] ?? {}) }
       d.score = val
       entries.push({ key, field: 'score', before: cur, after: val })
-      const g = gradeFromScore(val)
-      if (g && !effective(sid, aid).grade) {
-        d.grade = g
-        entries.push({ key, field: 'grade', before: effective(sid, aid).grade, after: g })
-      }
       editor.dirty[key] = d
       c++
     }

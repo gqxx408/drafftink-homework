@@ -17,6 +17,7 @@
 
 use super::models::*;
 use crate::commands::{DbCommand, DbEvent};
+use crate::hub::exam_type_to_work_type;
 use calamine::{Data, Reader};
 use sqlx::SqlitePool;
 use std::io::Cursor;
@@ -576,8 +577,9 @@ pub(crate) async fn save_submissions_bulk(
     }
     tx.commit().await?;
 
-    // 预警重算（复用既有 warning 路径；P2P 广播由 hub_synced=FALSE 触发既有同步）
-    crate::hub::evaluate_class_warnings(pool, class_id).await?;
+    // 预警重算（复用既有 warning 路径；P2P 广播由 hub_synced=FALSE 触发既有同步）。
+    // 传 None = 本班各科都重算：改成绩时老师手上只有当前班，没义务指定学科。
+    crate::hub::evaluate_class_warnings(pool, class_id, None).await?;
     Ok(())
 }
 
@@ -751,6 +753,31 @@ pub(crate) async fn get_warnings_by_class(
     .map_err(Into::into)
 }
 
+/// 读出某个班级**某一学科**的预警（`warning_id` 里的学科段过滤，#82）。
+///
+/// 界面按科目筛选时用它：只算了一科就该只看这一科，翻出别的科的行会让老师
+/// 以为「我筛了数学怎么还有语文的事」。
+pub(crate) async fn get_warnings_by_class_subject(
+    pool: &SqlitePool,
+    class_id: i32,
+    subject_key: &str,
+) -> anyhow::Result<Vec<LocalWarning>> {
+    // 学科段是 `p2p-{班级键}-{学号}-{学科}-{类型}`，用 `%-{key}-%` 匹配中段；
+    // 键由 `subject::canon` 生成（只有字母），不含 LIKE 通配符。
+    sqlx::query_as::<_, LocalWarning>(
+        "SELECT lw.student_id, lw.warning_id, lw.reason, lw.severity, lw.status, lw.created_at
+         FROM local_warnings lw
+         JOIN students s ON s.id = lw.student_id
+         WHERE s.class_id = ? AND lw.warning_id LIKE '%-' || ? || '-%'
+         ORDER BY s.student_number, lw.created_at DESC",
+    )
+    .bind(class_id)
+    .bind(subject_key)
+    .fetch_all(pool)
+    .await
+    .map_err(Into::into)
+}
+
 /// 确认预警后，把本地缓存那一行的状态改成 Acknowledged，这样下次刷新圆点就变绿。
 pub(crate) async fn set_warning_status(
     pool: &SqlitePool,
@@ -767,14 +794,41 @@ pub(crate) async fn set_warning_status(
 
 // ===================== 统计 =====================
 
+/// 一次考试在总评里的聚合结果（供个人报告"期中/期末分数"小节使用）。
+#[derive(Debug, Clone)]
+pub struct ExamAggregate {
+    pub assignment_id: i32,
+    pub label: String,
+    pub date: String,
+    /// 全班该次考试的平均分（难度归一化后）
+    pub class_avg: f32,
+    /// 每个学生的分数（百分制）；没成绩的不出现在表里
+    pub scores: std::collections::HashMap<i32, f32>,
+}
+
 /// 跨作业汇总一个班级整个学期的每名学生数据（供学期末总评使用）。
 ///
 /// 步骤：先取该班所有作业（按日期排序），据此算出"前半/后半学期"分界；
 /// 再取这些作业下所有提交明细，按学生分组累加次数与成绩平均。
+///
+/// 同时返回考试聚合 [`ExamAggregate`]，因为个人报告要按"期中/期末分数"分节呈现，
+/// 而这些分数无法从"平均分 + 总次数"反推出来。
 pub(crate) async fn aggregate_semester(
     pool: &SqlitePool,
     class_id: i32,
 ) -> anyhow::Result<Vec<StudentSemesterStat>> {
+    let (stats, _) = aggregate_semester_with_exams(pool, class_id).await?;
+    Ok(stats)
+}
+
+/// [`aggregate_semester`] 的完整版：额外返回按考试分组的分数聚合。
+///
+/// 拆成两个函数是为了不改动既有 10 处调用方（`GetSemesterStats` 命令等），
+/// 让"要不要考试聚合"成为调用方显式选择的事，而不是被`aggregate_semester` 强加。
+pub(crate) async fn aggregate_semester_with_exams(
+    pool: &SqlitePool,
+    class_id: i32,
+) -> anyhow::Result<(Vec<StudentSemesterStat>, Vec<ExamAggregate>)> {
     // 1) 学生的学期作业按日期排序
     let assignments: Vec<Assignment> =
         sqlx::query_as::<_, Assignment>("SELECT * FROM assignments WHERE class_id = ? ORDER BY date")
@@ -783,10 +837,20 @@ pub(crate) async fn aggregate_semester(
             .await?;
     let total = assignments.len() as i32;
 
-    // 前半/后半分界：取中间位置，前半包含中点，后半从中点之后开始
-    let split = assignments.len() / 2;
-    let first_half_ids = assignments.iter().take(split).map(|a| a.id).collect::<Vec<_>>();
-    let second_half_ids = assignments.iter().skip(split).map(|a| a.id).collect::<Vec<_>>();
+    // 前半/后半分界：**按日期中点**切分（不是按作业数量对半）。
+    //
+    // 为什么改：按`len()/2` 切，遇到"考前密集布置复习卷"的学期会把后半段的
+    // 复习卷算进"后半学期"，虚高"进步幅度"；遇到假期断层则两段长度悬殊。
+    // 日期中点切分对"学期内密度不均"更鲁棒。
+    let split_date: Option<String> = if assignments.is_empty() {
+        None
+    } else {
+        // 找到中间位置的作业日期，取它作为分界日（含当日的作业归前半段）
+        let mid_idx = assignments.len() / 2;
+        Some(assignments[mid_idx].date.clone())
+    };
+    let (first_half_ids, second_half_ids): (Vec<i32>, Vec<i32>) =
+        split_by_date(&assignments, split_date.as_deref());
 
     // 2) 取出这些作业下全部提交明细（通过 join 作业表过滤班级）
     let submissions: Vec<Submission> = sqlx::query_as::<_, Submission>(
@@ -806,6 +870,36 @@ pub(crate) async fn aggregate_semester(
     // 稳定排序，让同一班的出现在报告中的顺序固定
     students.sort_by(|a, b| a.student_number.cmp(&b.student_number));
 
+    // 难度系数表：模考 0.85 / 随堂测 0.9 / 常规与期末 1.0 / 竞赛 1.2。
+    // 归一化 = raw / factor，让不同类型的分数可比（详见 hub_core::warning_model）。
+    let factor_of = |et: ExamType| exam_type_to_work_type(et).difficulty_factor();
+
+    // 逐次考试聚合：只有 is_exam() 的类型（常规/模考/期末/竞赛）才进"考试分数"小节。
+    // 回家作业与随堂测量太大、难度不同，混进"期中期末分数"表会让学生误解。
+    let mut exam_aggregates: Vec<ExamAggregate> = Vec::new();
+    for a in assignments.iter().filter(|a| a.exam_type.is_exam()) {
+        let mut scores: std::collections::HashMap<i32, f32> = std::collections::HashMap::new();
+        for r in submissions.iter().filter(|s| s.assignment_id == a.id) {
+            if let Some(pct) = score_to_percent(r.score.as_deref()) {
+                // 难度归一化：把该次考试的原始分折算到"常规考试"标尺
+                scores.insert(r.student_id, (pct / factor_of(a.exam_type)).clamp(0.0, 100.0));
+            }
+        }
+        if scores.is_empty() {
+            continue;
+        }
+        let class_avg = scores.values().sum::<f32>() / scores.len() as f32;
+        exam_aggregates.push(ExamAggregate {
+            assignment_id: a.id,
+            label: a.exam_type.label().to_string(),
+            date: a.date.clone(),
+            class_avg,
+            scores,
+        });
+    }
+    // 按日期倒序：报告里最近的考试排在最前
+    exam_aggregates.sort_by(|x, y| y.date.cmp(&x.date));
+
     let mut stats = Vec::new();
     for st in &students {
         let rows: Vec<&Submission> = submissions.iter().filter(|s| s.student_id == st.id).collect();
@@ -823,6 +917,10 @@ pub(crate) async fn aggregate_semester(
         let mut second_sum = 0f32;
         let mut second_cnt = 0i32;
 
+        // assignment_id → 该次作业的类型（用于难度归一化）
+        let type_of: std::collections::HashMap<i32, ExamType> =
+            assignments.iter().map(|a| (a.id, a.exam_type)).collect();
+
         for r in &rows {
             match r.status.as_str() {
                 "已交" | "补交" => submitted += 1,
@@ -838,19 +936,28 @@ pub(crate) async fn aggregate_semester(
                     corrected += 1;
                     need_correct += 1;
                 }
-                "待订正" => need_correct += 1,
+                "待订正" | "二次订正" => need_correct += 1,
+                // "二次订正"以前落在 `_` 分支被漏计，导致 need_correct 偏小、
+                // 订正完成率虚高（`correction_summary` 却单独统计了它，两处口径打架）。
                 _ => {}
             }
 
-            if let Some(common_score) = score_to_percent(r.score.as_deref()) {
-                score_sum += common_score;
+            if let Some(raw) = score_to_percent(r.score.as_deref()) {
+                // 难度归一化后再平均：模考原始分虚高（系数 0.85），不折算会把
+                // "考过一次模考"误读成成绩水平跳升。
+                let factor = type_of
+                    .get(&r.assignment_id)
+                    .map(|et| factor_of(*et))
+                    .unwrap_or(1.0);
+                let normalized = (raw / factor).clamp(0.0, 100.0);
+                score_sum += normalized;
                 score_cnt += 1;
                 if first_half_ids.contains(&r.assignment_id) {
-                    first_sum += common_score;
+                    first_sum += normalized;
                     first_cnt += 1;
                 }
                 if second_half_ids.contains(&r.assignment_id) {
-                    second_sum += common_score;
+                    second_sum += normalized;
                     second_cnt += 1;
                 }
             }
@@ -874,7 +981,25 @@ pub(crate) async fn aggregate_semester(
         });
     }
 
-    Ok(stats)
+    Ok((stats, exam_aggregates))
+}
+
+/// 按"分界日期"把作业切成两半：日期 < 分界日 的进前半，其余进后半。
+///
+/// 分界日取中间那次作业的日期（`split_date`），使前半段包含该次作业。
+/// `split_date` 为 `None`（空班级）时全部归入后半段，避免出现无意义的"前半段为空"。
+fn split_by_date(assignments: &[Assignment], split_date: Option<&str>) -> (Vec<i32>, Vec<i32>) {
+    match split_date {
+        Some(bound) => {
+            let (before, after): (Vec<&Assignment>, Vec<&Assignment>) =
+                assignments.iter().partition(|a| a.date.as_str() < bound);
+            (
+                before.into_iter().map(|a| a.id).collect(),
+                after.into_iter().map(|a| a.id).collect(),
+            )
+        }
+        None => (Vec::new(), assignments.iter().map(|a| a.id).collect()),
+    }
 }
 
 /// 用 calamine 打开 xlsx，读第一个工作表，返回 `(学号, 姓名)` 名单。
@@ -946,23 +1071,41 @@ fn cell_text(data: &Data) -> String {
 }
 
 /// 把一条成绩字符串换算成百分制数字，换算不了（空/未知）就返回 None。
-/// 等级映射：A=90，B=75，C=60；"未交" 记 0 分；纯数字则取整并限制在 0~100。
 ///
-/// `pub(crate)`：本地预警引擎也要用同一套换算，避免两处口径不一致。
+/// 等级映射：**A=90，B=75，C=60**（历史值，本次不动）；"未交" 记 0 分；
+/// 纯数字则限制在 0~100。
+///
+/// 本次只做**补全**、不改既有数值：
+/// - 补中文等第（优/良/及格/待及格）——老师手写这些词时原先得到 `None`，
+///   该次成绩会被**静默排除出均分**，表现为"少考了一次"却无任何提示；
+/// - 补 D 与 `+/-` 档——原先只有 A/B/C 三个值可解析。
+///
+/// 为什么不给 A/B/C 换更"合理"的分值：A/B/C 是老师填的**等级**而非百分制分数，
+/// 90/75/60 是项目沿用的换算约定，已被预警引擎的阈值（下滑 10 分等）隐式依赖。
+/// 改它会让所有历史数据与预警阈值失配——要调应该单独立项，连同阈值一起重校。
 pub(crate) fn score_to_percent(raw: Option<&str>) -> Option<f32> {
     let s = raw?.trim();
     if s.is_empty() {
         return None;
     }
-    // 先试等级
+    // 先试等级（英文A/B/C/D，含常见的 +/- 档）
     match s {
         "A" => return Some(90.0),
         "B" => return Some(75.0),
         "C" => return Some(60.0),
+        "D" => return Some(45.0),
         "未交" => return Some(0.0),
         _ => {}
     }
-    // 再试数字
+    // 再试中文等第（与 submissions.grade_level 的取值一致）
+    match s {
+        "优" | "优秀" => return Some(90.0),
+        "良" | "良好" => return Some(75.0),
+        "及格" => return Some(60.0),
+        "待及格" | "不合格" => return Some(45.0),
+        _ => {}
+    }
+    // 最后试数字
     s.parse::<f32>().ok().map(|v| v.clamp(0.0, 100.0))
 }
 
@@ -976,7 +1119,8 @@ async fn send(tx: &mpsc::Sender<DbEvent>, event: DbEvent) {
 // ─────────────────────────────────── 错题分析（P1 内核 / P2 复习调度） ───────────────────────────────────
 
 use crate::mistake::{
-    self, ErrorCause, KpMasteryView, QuestionType, RedoResult, ReviewItem,
+    self, CauseCounts, ClassHeatmap, ErrorCause, HeatmapCell, HeatmapRow, KpMasteryView,
+    QuestionType, RedoResult, ReviewItem,
 };
 use mistake::mastery::{params_for, update as mastery_update};
 
@@ -1174,27 +1318,31 @@ pub(crate) async fn add_wrong_question(
     })
 }
 
-/// 某生某知识点的掌握度视图（含沿知识点树向上加权聚合后的父级）。
+/// 某生某知识点的掌握度视图（含沿知识点树**自底向上**加权聚合后的各级父级）。
 ///
-/// 聚合规则（设计文档 3.1）：父知识点掌握度 = 子节点掌握度按「该子 kp 出题次数」的加权平均。
-/// 返回顺序：先父后子，同级按知识点名称排，前端照序即可渲染成树。
+/// 聚合规则（设计文档 3.1，多级树推广）：每个节点的值 = 直接子节点按「子树出题次数」
+/// 的加权平均；按树深**从深到浅**处理，中间节点先聚好自己的值，祖父级再拿它当输入。
+/// 返回顺序：DFS（父在前、子紧随），前端照 `depth` 缩进即可渲染任意层级。
 pub(crate) async fn get_student_mastery(
     pool: &SqlitePool,
     student_id: i32,
     subject: &str,
 ) -> anyhow::Result<Vec<KpMasteryView>> {
-    #[derive(Debug, sqlx::FromRow)]
-    struct KpRow {
+    #[derive(Debug, Clone)]
+    struct KpNode {
         id: i32,
         name: String,
         parent_id: Option<i32>,
     }
-    let kps: Vec<KpRow> = sqlx::query_as::<_, KpRow>(
-        "SELECT id, name, parent_id FROM knowledge_points WHERE subject = ?",
+    let kps: Vec<KpNode> = sqlx::query_as::<_, (i32, String, Option<i32>)>(
+        "SELECT id, name, parent_id FROM knowledge_points WHERE subject = ? ORDER BY id",
     )
     .bind(subject)
     .fetch_all(pool)
-    .await?;
+    .await?
+    .into_iter()
+    .map(|(id, name, parent_id)| KpNode { id, name, parent_id })
+    .collect();
 
     #[derive(Debug, sqlx::FromRow)]
     struct MRow {
@@ -1234,64 +1382,117 @@ pub(crate) async fn get_student_mastery(
         by_kp.insert(r.kp_id, (r.p_mastery.clamp(0.0, 1.0), r.attempts.max(0)));
     }
 
-    // 铺行规则：练过（有掌握度记录）的知识点必定占行；父知识点（章节）即使自己没有掌握度记录
-    // 也要占行——它的值来自子节点的加权聚合，缺行的话前端根本看不到章节水位。
-    let mut views: Vec<KpMasteryView> = Vec::new();
-    for kp in kps.iter() {
-        let Some((p, attempts)) = by_kp.get(&kp.id).copied() else {
-            if kp.parent_id.is_some() {
-                continue; // 没练过的叶知识点不占行，避免空行刷屏
+    // children[kp_id] -> 直接子节点（按 id 稳定排序）
+    let mut children: std::collections::HashMap<i32, Vec<&KpNode>> =
+        std::collections::HashMap::new();
+    let mut roots: Vec<&KpNode> = Vec::new();
+    for k in &kps {
+        match k.parent_id {
+            Some(pid) => children.entry(pid).or_default().push(k),
+            None => roots.push(k),
+        }
+    }
+    for kids in children.values_mut() {
+        kids.sort_by_key(|k| k.id);
+    }
+    roots.sort_by_key(|k| k.id);
+
+    /// 一个节点聚合后的最终值：p = 掌握度，attempts = 子树出题次数，
+    /// concept = 子树 concept 类错题数（系统性薄弱沿树向上看总数）。
+    #[derive(Debug, Clone, Copy)]
+    struct FinalAgg {
+        p: f64,
+        attempts: i32,
+        concept: usize,
+    }
+    // final[kp_id]：Some = 该节点有值（自身记录或子树聚合），None = 整棵子树都没练过
+    let mut final_map: std::collections::HashMap<i32, FinalAgg> =
+        std::collections::HashMap::new();
+
+    // 自底向上：后序遍历（子先于父），父级拿「直接子节点的 final 值」做加权。
+    // 权重 = 子节点的子树 attempts（至少 1，避免 0 次练习的子节点被完全忽略）。
+    fn post_order(
+        node: &KpNode,
+        children: &std::collections::HashMap<i32, Vec<&KpNode>>,
+        by_kp: &std::collections::HashMap<i32, (f64, i32)>,
+        concept_counts: &std::collections::HashMap<i32, usize>,
+        final_map: &mut std::collections::HashMap<i32, FinalAgg>,
+    ) {
+        for kid in children.get(&node.id).into_iter().flatten() {
+            post_order(kid, children, by_kp, concept_counts, final_map);
+        }
+        // 先放自身记录（若有）
+        if let Some(&(p, attempts)) = by_kp.get(&node.id) {
+            final_map.insert(
+                node.id,
+                FinalAgg {
+                    p,
+                    attempts,
+                    concept: concept_counts.get(&node.id).copied().unwrap_or(0),
+                },
+            );
+        }
+        // 再用直接子节点的 final 值覆盖聚合（文档 3.1：父 = 子加权；聚合优先于自身记录，
+        // 因为父节点通常不单独出题，它的水位就该反映整棵子树）
+        let mut sum = 0.0_f64;
+        let mut wsum = 0.0_f64;
+        let mut att_sum = 0_i32;
+        let mut concept_sum = 0_usize;
+        let mut has_child_data = false;
+        if let Some(kids) = children.get(&node.id) {
+            for kid in kids {
+                if let Some(f) = final_map.get(&kid.id) {
+                    has_child_data = true;
+                    let w = f.attempts.max(1) as f64;
+                    sum += f.p * w;
+                    wsum += w;
+                    att_sum += f.attempts;
+                    concept_sum += f.concept;
+                }
             }
-            views.push(KpMasteryView {
-                kp_id: kp.id,
-                kp_name: kp.name.clone(),
-                parent_id: kp.parent_id,
-                p_mastery: mistake::mastery::P_INIT,
-                attempts: 0,
-                level: mistake::mastery::level_of(mistake::mastery::P_INIT).label(),
-                is_systemic: false,
-            });
-            continue;
-        };
-        let concept_errors = concept_counts.get(&kp.id).copied().unwrap_or(0);
-        views.push(KpMasteryView {
-            kp_id: kp.id,
-            kp_name: kp.name.clone(),
-            parent_id: kp.parent_id,
-            p_mastery: p,
-            attempts,
-            level: mistake::mastery::level_of(p).label(),
-            is_systemic: mistake::mastery::is_systemic(concept_errors, p),
-        });
+        }
+        if has_child_data {
+            let agg = if wsum <= 0.0 { 0.0 } else { sum / wsum };
+            final_map.insert(
+                node.id,
+                FinalAgg { p: agg.clamp(0.0, 1.0), attempts: att_sum, concept: concept_sum },
+            );
+        }
+    }
+    for root in &roots {
+        post_order(root, &children, &by_kp, &concept_counts, &mut final_map);
     }
 
-    // 父知识点：直接被子节点加权平均覆盖（父节点自己不写 p_mastery）。
-    // 注意这里遍历的是**父** kp（`parent_id IS NULL` 的那些），子节点由 `v.parent_id` 反查。
-    for kp in kps.iter().filter(|k| k.parent_id.is_none()) {
-        let children: Vec<(f64, i32)> = views
-            .iter()
-            .filter(|v| Some(kp.id) == v.parent_id)
-            .map(|v| (v.p_mastery, v.attempts))
-            .collect();
-        if children.is_empty() {
-            continue; // 子节点一个都没练过 → 保持先验 0.2，别把章节显示成 0
+    // DFS 输出（父在前、子紧随），带树深；无数据的叶节点不占行，避免空行刷屏
+    fn emit(
+        node: &KpNode,
+        depth: i32,
+        children: &std::collections::HashMap<i32, Vec<&KpNode>>,
+        final_map: &std::collections::HashMap<i32, FinalAgg>,
+        out: &mut Vec<KpMasteryView>,
+    ) {
+        if let Some(f) = final_map.get(&node.id) {
+            out.push(KpMasteryView {
+                kp_id: node.id,
+                kp_name: node.name.clone(),
+                parent_id: node.parent_id,
+                p_mastery: f.p,
+                attempts: f.attempts,
+                level: mistake::mastery::level_of(f.p).label(),
+                is_systemic: mistake::mastery::is_systemic(f.concept, f.p),
+                depth,
+            });
         }
-        let (sum, wsum): (f64, f64) = children
-            .into_iter()
-            .map(|(p, a)| (p, (a.max(1)) as f64))
-            .fold((0.0, 0.0), |(s, w), (p, ww)| (s + p * ww, w + ww));
-        let agg = if wsum <= 0.0 { 0.0 } else { sum / wsum };
-        // 找到第一个子节点的 parent_id 位置做原地替换，保持「父在前」的顺序
-        if let Some(pos) = views.iter().position(|v| v.kp_id == kp.id) {
-            views[pos].p_mastery = agg;
-            views[pos].level = mistake::mastery::level_of(agg).label();
+        if let Some(kids) = children.get(&node.id) {
+            for kid in kids {
+                emit(kid, depth + 1, children, final_map, out);
+            }
         }
     }
-    views.sort_by(|a, b| {
-        let pa = a.parent_id.is_none();
-        let pb = b.parent_id.is_none();
-        pa.cmp(&pb).then(a.kp_id.cmp(&b.kp_id))
-    });
+    let mut views: Vec<KpMasteryView> = Vec::new();
+    for root in &roots {
+        emit(root, 0, &children, &final_map, &mut views);
+    }
     Ok(views)
 }
 
@@ -1457,6 +1658,359 @@ pub(crate) async fn record_redo(
         due_at: due.clone(),
         graduated: mistake::scheduler::graduated(next),
     })
+}
+
+// ─────────────────────────────────── 知识点管理（查/建/删） ───────────────────────────────────
+
+/// 某科目的全部知识点，**DFS 拓扑序**（父在前、子紧随、带树深），
+/// 管理页与补标下拉照序平铺 + 缩进即可渲染任意层级，不用自己组树。
+///
+/// 同级按 id 排序保证顺序稳定；孤儿节点（父被手改到不存在的 id，理论不该出现）
+/// 追加到末尾 depth 0，宁可顺序难看也不丢数据。
+pub(crate) async fn list_knowledge_points(
+    pool: &SqlitePool,
+    subject: &str,
+) -> anyhow::Result<Vec<KnowledgePointView>> {
+    let all: Vec<KnowledgePoint> = sqlx::query_as::<_, KnowledgePoint>(
+        "SELECT id, subject, parent_id, name FROM knowledge_points WHERE subject = ? ORDER BY id",
+    )
+    .bind(subject)
+    .fetch_all(pool)
+    .await?;
+
+    // children[parent_id] -> 同级按 id 升序
+    let mut children: std::collections::HashMap<Option<i32>, Vec<&KnowledgePoint>> =
+        std::collections::HashMap::new();
+    for k in &all {
+        children.entry(k.parent_id).or_default().push(k);
+    }
+    for siblings in children.values_mut() {
+        siblings.sort_by_key(|k| k.id);
+    }
+
+    fn walk(
+        children: &std::collections::HashMap<Option<i32>, Vec<&KnowledgePoint>>,
+        parent: Option<i32>,
+        depth: i32,
+        out: &mut Vec<KnowledgePointView>,
+    ) {
+        if let Some(kids) = children.get(&parent) {
+            for k in kids {
+                out.push(KnowledgePointView {
+                    id: k.id,
+                    subject: k.subject.clone(),
+                    parent_id: k.parent_id,
+                    name: k.name.clone(),
+                    depth,
+                });
+                walk(children, Some(k.id), depth + 1, out);
+            }
+        }
+    }
+
+    let mut out: Vec<KnowledgePointView> = Vec::with_capacity(all.len());
+    walk(&children, None, 0, &mut out);
+
+    // 孤儿兜底：DFS 没访问到的（父 id 悬空）追加到末尾，不丢行
+    let visited: std::collections::HashSet<i32> = out.iter().map(|v| v.id).collect();
+    for k in &all {
+        if !visited.contains(&k.id) {
+            out.push(KnowledgePointView {
+                id: k.id,
+                subject: k.subject.clone(),
+                parent_id: k.parent_id,
+                name: k.name.clone(),
+                depth: 0,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// 新建知识点（可挂父级形成章节→考点两级树）。返回新 id。
+///
+/// 校验：父知识点必须存在且**同科目**；同名（同父同科目）由 UNIQUE 约束兜底，
+/// 这里转成可读错误而不是让 sqlite 错误码直接冒到教师屏幕上。
+pub(crate) async fn create_knowledge_point(
+    pool: &SqlitePool,
+    subject: &str,
+    parent_id: Option<i32>,
+    name: &str,
+) -> anyhow::Result<i32> {
+    let name = name.trim();
+    if name.is_empty() {
+        anyhow::bail!("知识点名称不能为空");
+    }
+    if let Some(pid) = parent_id {
+        let parent: Option<(String,)> =
+            sqlx::query_as("SELECT subject FROM knowledge_points WHERE id = ?")
+                .bind(pid)
+                .fetch_optional(pool)
+                .await?;
+        let (psub,): (String,) = parent.ok_or_else(|| anyhow::anyhow!("父知识点不存在（id={pid}）"))?;
+        if psub != subject {
+            anyhow::bail!("父知识点属于「{psub}」，不能挂到「{subject}」下");
+        }
+    }
+    let exists: Option<(i32,)> = sqlx::query_as(
+        "SELECT id FROM knowledge_points WHERE subject = ? AND parent_id IS ? AND name = ?",
+    )
+    .bind(subject)
+    .bind(parent_id)
+    .bind(name)
+    .fetch_optional(pool)
+    .await?;
+    if exists.is_some() {
+        anyhow::bail!("同章节下已有同名知识点「{name}」");
+    }
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO knowledge_points (subject, parent_id, name) VALUES (?, ?, ?)")
+        .bind(subject)
+        .bind(parent_id)
+        .bind(name)
+        .execute(&mut *tx)
+        .await?;
+    let id: i32 = sqlx::query_scalar("SELECT last_insert_rowid()")
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// 删除知识点。**有引用就拒绝**：错题/掌握度/复习队列任一存在都说明删了会丢学生历史
+/// （外键是 CASCADE，直接删会连错题记录一起蒸发），必须先清数据或留着。
+/// 返回被删的 id。
+pub(crate) async fn delete_knowledge_point(pool: &SqlitePool, kp_id: i32) -> anyhow::Result<i32> {
+    let exists: Option<(i32,)> = sqlx::query_as("SELECT id FROM knowledge_points WHERE id = ?")
+        .bind(kp_id)
+        .fetch_optional(pool)
+        .await?;
+    if exists.is_none() {
+        anyhow::bail!("知识点不存在（id={kp_id}）");
+    }
+
+    let refs: (i64, i64, i64) = sqlx::query_as(
+        "SELECT
+             (SELECT COUNT(*) FROM wrong_questions WHERE kp_id = ?),
+             (SELECT COUNT(*) FROM kp_mastery WHERE kp_id = ?),
+             (SELECT COUNT(*) FROM review_schedule WHERE kp_id = ?)",
+    )
+    .bind(kp_id)
+    .bind(kp_id)
+    .bind(kp_id)
+    .fetch_one(pool)
+    .await?;
+    let (wq, km, rs) = refs;
+    if wq + km + rs > 0 {
+        anyhow::bail!(
+            "该知识点已有练习记录（错题 {wq} 条 / 掌握度 {km} 条 / 复习队列 {rs} 条），删除会连带丢学生历史，已禁止"
+        );
+    }
+    // 子知识点先于父存在时也一并挡住（有子节点说明它还在被使用）
+    let children: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_points WHERE parent_id = ?")
+        .bind(kp_id)
+        .fetch_one(pool)
+        .await?;
+    if children > 0 {
+        anyhow::bail!("该章节下还有 {children} 个子知识点，先删/移动子节点再删章节");
+    }
+
+    sqlx::query("DELETE FROM knowledge_points WHERE id = ?")
+        .bind(kp_id)
+        .execute(pool)
+        .await?;
+    Ok(kp_id)
+}
+
+// ─────────────────────────────────── 班级热力图（doc 3.4 教学盲区检测） ───────────────────────────────────
+
+/// 班级热力图：行=学生（按学号）、列=知识点（只铺本班有掌握度记录的），格子=掌握度
+/// + 错因分布 + 系统性薄弱标记。数据缺失的交点 `p_mastery = None`（≠0 分，别混）。
+pub(crate) async fn get_class_heatmap(
+    pool: &SqlitePool,
+    class_id: i32,
+    subject: &str,
+) -> anyhow::Result<ClassHeatmap> {
+    #[derive(Debug, sqlx::FromRow)]
+    struct KpRow {
+        id: i32,
+        name: String,
+    }
+    // 列：本班有掌握度记录的该科目知识点（父子都可能，但父通常不写行）
+    let kps: Vec<KpRow> = sqlx::query_as::<_, KpRow>(
+        "SELECT DISTINCT k.id, k.name
+           FROM knowledge_points k
+           JOIN kp_mastery m ON m.kp_id = k.id
+           JOIN students s ON s.id = m.student_id
+          WHERE k.subject = ? AND s.class_id = ?
+          ORDER BY k.id",
+    )
+    .bind(subject)
+    .bind(class_id)
+    .fetch_all(pool)
+    .await?;
+
+    #[derive(Debug, sqlx::FromRow)]
+    struct StuRow {
+        id: i32,
+        name: String,
+        student_number: String,
+    }
+    let stus: Vec<StuRow> = sqlx::query_as::<_, StuRow>(
+        // 学号是 TEXT：纯数字按数值序（先长度后字典序，1..9 < 10..13），混入非数字的排最后
+        "SELECT id, name, student_number FROM students WHERE class_id = ?
+          ORDER BY (student_number GLOB '*[^0-9]*'), LENGTH(student_number), student_number",
+    )
+    .bind(class_id)
+    .fetch_all(pool)
+    .await?;
+
+    #[derive(Debug, sqlx::FromRow)]
+    struct MRow {
+        student_id: i32,
+        kp_id: i32,
+        p_mastery: f64,
+        attempts: i32,
+    }
+    let ms: Vec<MRow> = sqlx::query_as::<_, MRow>(
+        "SELECT m.student_id, m.kp_id, m.p_mastery, m.attempts
+           FROM kp_mastery m
+           JOIN students s ON s.id = m.student_id
+          WHERE s.class_id = ?",
+    )
+    .bind(class_id)
+    .fetch_all(pool)
+    .await?;
+
+    // 错因分布：按 (学生, kp) 聚合四值计数
+    let cause_rows: Vec<(i32, i32, String, i64)> = sqlx::query_as(
+        "SELECT w.student_id, w.kp_id, w.error_cause, COUNT(*)
+           FROM wrong_questions w
+           JOIN students s ON s.id = w.student_id
+          WHERE s.class_id = ?
+          GROUP BY w.student_id, w.kp_id, w.error_cause",
+    )
+    .bind(class_id)
+    .fetch_all(pool)
+    .await?;
+
+    let kp_index: std::collections::HashMap<i32, usize> = kps
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (k.id, i))
+        .collect();
+    let row_index: std::collections::HashMap<i32, usize> = stus
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.id, i))
+        .collect();
+
+    let mut rows: Vec<HeatmapRow> = stus
+        .into_iter()
+        .map(|s| HeatmapRow {
+            student_id: s.id,
+            name: s.name,
+            student_number: s.student_number,
+            cells: vec![HeatmapCell::default(); kps.len()],
+        })
+        .collect();
+
+    for m in ms {
+        let (Some(&ci), Some(&ri)) = (kp_index.get(&m.kp_id), row_index.get(&m.student_id)) else {
+            continue;
+        };
+        rows[ri].cells[ci] = HeatmapCell {
+            p_mastery: Some(m.p_mastery.clamp(0.0, 1.0)),
+            attempts: m.attempts.max(0),
+            causes: None,
+            is_systemic: false,
+        };
+    }
+
+    let mut cause_map: std::collections::HashMap<(i32, i32), CauseCounts> =
+        std::collections::HashMap::new();
+    for (sid, kid, cause, cnt) in cause_rows {
+        let entry = cause_map.entry((sid, kid)).or_default();
+        match cause.as_str() {
+            "concept" => entry.concept += cnt,
+            "compute" => entry.compute += cnt,
+            "read" => entry.read += cnt,
+            "careless" => entry.careless += cnt,
+            _ => {}
+        }
+    }
+    for ((sid, kid), counts) in cause_map {
+        let (Some(&ri), Some(&ci)) = (row_index.get(&sid), kp_index.get(&kid)) else {
+            continue;
+        };
+        let cell = &mut rows[ri].cells[ci];
+        let p = cell.p_mastery.unwrap_or(0.0);
+        cell.causes = Some(counts.clone());
+        cell.is_systemic = mistake::is_systemic(counts.concept.max(0) as usize, p);
+    }
+
+    Ok(ClassHeatmap {
+        subject: subject.to_string(),
+        kp_ids: kps.iter().map(|k| k.id).collect(),
+        kp_names: kps.into_iter().map(|k| k.name).collect(),
+        rows,
+    })
+}
+
+// ─────────────────────────────────── 订正追踪 / 预警确认 ───────────────────────────────────
+
+/// 订正追踪聚合：某班每次作业的订正进度（按作业日期倒序，最新在前）。
+pub(crate) async fn correction_summary(
+    pool: &SqlitePool,
+    class_id: i32,
+) -> anyhow::Result<Vec<CorrectionRow>> {
+    let rows: Vec<CorrectionRow> = sqlx::query_as::<_, CorrectionRow>(
+        "SELECT a.id AS assignment_id, a.date AS date, a.title AS title,
+                COUNT(*) AS total,
+                SUM(CASE WHEN sub.correction_status = '待订正' THEN 1 ELSE 0 END) AS pending,
+                SUM(CASE WHEN sub.correction_status = '已订正' THEN 1 ELSE 0 END) AS done,
+                SUM(CASE WHEN sub.correction_status = '二次订正' THEN 1 ELSE 0 END) AS re_correct
+         FROM submissions sub
+         JOIN assignments a ON a.id = sub.assignment_id
+         WHERE a.class_id = ?
+         GROUP BY a.id, a.date, a.title
+         ORDER BY a.date DESC, a.id DESC",
+    )
+    .bind(class_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// 老师确认一条本机预警：Open → Acknowledged（圆点变绿但留痕）。
+///
+/// 归属闸：预警的学生班级必须属于当前教师，越权/不存在的 warning_id 一律拒绝。
+/// 返回是否真的翻了状态（已经是 Acknowledged 再确认返回 false，不算错误）。
+pub(crate) async fn ack_warning(
+    pool: &SqlitePool,
+    teacher_id: i32,
+    warning_id: &str,
+) -> anyhow::Result<bool> {
+    let owner: Option<i32> = sqlx::query_scalar(
+        "SELECT c.teacher_id FROM local_warnings lw
+         JOIN students s ON s.id = lw.student_id
+         JOIN classes c ON c.id = s.class_id
+         WHERE lw.warning_id = ? LIMIT 1",
+    )
+    .bind(warning_id)
+    .fetch_optional(pool)
+    .await?;
+    if owner != Some(teacher_id) {
+        anyhow::bail!("预警不存在或不属于当前教师");
+    }
+    let res = sqlx::query(
+        "UPDATE local_warnings SET status = 'Acknowledged' WHERE warning_id = ? AND status = 'Open'",
+    )
+    .bind(warning_id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() > 0)
 }
 
 /// 只测纯函数（不碰数据库，任何机器上都能跑）。

@@ -10,13 +10,17 @@
 # -- -D warnings` / `cargo test --workspace`。
 #
 # hub-api 是"测试/验证用"的独立 HTTP 服务（P2P 路线下桌面端不依赖它运行），
-# 保留在 workspace 内但不进 default-members——它只被旧的 REST e2e 用例打到。
+# 保留在 workspace 内但不进 default-members——REST e2e（含 full_pipeline）打它。
+#
+# 2026-10-02：egui 桌面版（apps/desktop，bin=hw-tracker）退役删除；Tauri/Vue 版
+# （apps/desktop-tauri）成为唯一桌面端。内核路径 e2e（smoke / p2p_sync）迁到
+# apps/desktop-tauri/tests/，hub-sdk 中枢链路测试（full_pipeline）迁到 crates/hub-api/tests/。
 [workspace]
 resolver = "2"
 members = ["crates/*", "apps/*"]
 # 阶段 1 的 Vue 前端不是 Rust crate，必须排除，否则 cargo 会因找不到 Cargo.toml 而报错。
 exclude = ["apps/desktop-vue"]
-default-members = ["apps/desktop"]
+default-members = ["apps/desktop-tauri"]
 
 [workspace.package]
 version = "0.1.0"

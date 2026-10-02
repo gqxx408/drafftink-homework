@@ -39,6 +39,8 @@ async function doLogout() {
         <RouterLink to="/grades">成绩矩阵</RouterLink>
         <RouterLink to="/warnings">预警</RouterLink>
         <RouterLink to="/mistakes">错题</RouterLink>
+        <RouterLink to="/heatmap">热力图</RouterLink>
+        <RouterLink to="/kp-manage">知识点</RouterLink>
       </nav>
       <span class="spacer" />
       <span v-if="store.currentUser" class="user">

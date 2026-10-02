@@ -1,11 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "只读网格外壳的默认能力：允许前端调用 5 个只读命令 + 基础窗口事件",
+  "description": "默认能力：只读网格外壳 + 文件交互统一走原生对话框（打开名单 / 另存为 Excel、PDF / 打开所在目录）",
   "windows": ["main"],
   "permissions": [
     "core:default",
     "core:event:default",
-    "core:window:default"
+    "core:window:default",
+    "dialog:allow-save",
+    "dialog:allow-open",
+    "opener:allow-reveal-item-in-dir"
   ]
 }

@@ -9,6 +9,8 @@ import * as mock from './mock'
 import type {
   AssignmentDto,
   ClassDto,
+  ClassHeatmapDto,
+  KnowledgePointDto,
   KpMasteryView,
   RedoResult,
   ReviewItem,
@@ -19,6 +21,8 @@ import type {
   WarningDto,
   WrongQuestionDto,
   XlsxImportReportDto,
+  CorrectionRowDto,
+  P2pStatusDto,
 } from '@/types'
 
 // ── 鉴权 ──
@@ -73,9 +77,12 @@ export async function getSubmissions(classId: number): Promise<SubmissionDto[]> 
   return invoke('get_submissions', { classId })
 }
 
-export async function getWarnings(classId: number): Promise<WarningDto[]> {
-  if (!isTauri) return mock.warnings(classId)
-  return invoke('get_warnings', { classId })
+export async function getWarnings(
+  classId: number,
+  subject?: string,
+): Promise<WarningDto[]> {
+  if (!isTauri) return mock.warnings(classId, subject)
+  return invoke('get_warnings', { classId, subject: subject ?? null })
 }
 
 /** 批量保存 dirty 改动（前端一切编辑经此落库，绝不直接碰 SQLite）。 */
@@ -119,15 +126,18 @@ export async function createAssignment(
 }
 
 /**
- * 导入学生名单：前端读 xlsx → base64 字符串传入，Tauri 端解码并解析。
- * 返回导入报告（added/updated/failed）。
+ * 导入学生名单：**弹原生「打开文件」对话框让老师选 xlsx**，Rust 侧读盘解析。
+ *
+ * 与导出同构（2026-10-02 统一改造）：导入 / 导出 Excel / 导出 PDF 三条路径
+ * 走同一套原生对话框语义，取消 = 返回 `null`。
+ *
+ * @returns 导入报告（added/updated/failed）；老师点「取消」时返回 `null`（未动数据库）。
  */
-export async function importStudents(
-  classId: number,
-  xlsxBase64: string,
-): Promise<XlsxImportReportDto> {
-  if (!isTauri) return mock.importStudents(classId, xlsxBase64)
-  return invoke('import_students', { classId, xlsxBase64 })
+export async function importStudentsFile(classId: number): Promise<XlsxImportReportDto | null> {
+  // 浏览器预览没有原生对话框：与其假装成功，不如直说——
+  // null 的语义是"用户取消"，抛出才是"这事在浏览器里做不了"。
+  if (!isTauri) throw new Error('浏览器预览模式不支持导入名单，请在桌面端使用')
+  return invoke('import_students_file', { classId })
 }
 
 // ── 错题分析（crates/homework-core/src/mistake） ──
@@ -172,4 +182,125 @@ export async function getReviewQueue(classId: number, day?: string | null): Prom
 export async function recordRedo(reviewId: number, passed: boolean): Promise<RedoResult> {
   if (!isTauri) return mock.recordRedo(reviewId, passed)
   return invoke('record_redo', { reviewId, passed })
+}
+
+// ── 知识点管理 ──
+
+/** 某科目全部知识点（父在前），管理页与补标下拉共用。 */
+export async function listKnowledgePoints(subject: string): Promise<KnowledgePointDto[]> {
+  if (!isTauri) return mock.knowledgePoints(subject)
+  return invoke('list_knowledge_points', { subject })
+}
+
+/** 新建知识点（可挂父级，父子必须同科目），返回新 id。 */
+export async function createKnowledgePoint(
+  subject: string,
+  parentId: number | null,
+  name: string,
+): Promise<number> {
+  if (!isTauri) return mock.createKnowledgePoint(subject, parentId, name)
+  return invoke('create_knowledge_point', { subject, parentId, name })
+}
+
+/** 删除知识点（有练习记录或子节点时后端拒绝），返回被删 id。 */
+export async function deleteKnowledgePoint(kpId: number): Promise<number> {
+  if (!isTauri) return mock.deleteKnowledgePoint(kpId)
+  return invoke('delete_knowledge_point', { kpId })
+}
+
+/** 班级热力图：行=学生、列=知识点，格子=掌握度+错因分布+系统性薄弱（doc 3.4）。 */
+export async function getClassHeatmap(classId: number, subject: string): Promise<ClassHeatmapDto> {
+  if (!isTauri) return mock.classHeatmap(classId, subject)
+  return invoke('get_class_heatmap', { classId, subject })
+}
+
+/**
+ * 导出某班成绩为可编辑 xlsx，**弹原生「另存为」对话框让用户选位置**。
+ *
+ * 与 `importStudentsFile` / `exportSemesterPdf` 同构：取消 = `null`（未落盘）。
+ *
+ * @returns 保存路径；用户在对话框里点「取消」时返回 `null`。
+ */
+export async function exportGradesXlsx(classId: number): Promise<string | null> {
+  if (!isTauri) throw new Error('浏览器预览模式不支持导出，请在桌面端使用')
+  return invoke('export_grades_xlsx', { classId })
+}
+
+/**
+ * 导出某班学期总评 PDF（整班一份多页，每生一页），**弹原生「另存为」对话框让用户选位置**。
+ *
+ * 报告含：六维加权综合得分 +「超过了班内 xx% 的同学」百分位、期中/期末考试分数、
+ * 逐维度个人与班均对照、订正与错题统计、教师寄语与家长签字栏。
+ *
+ * @returns 保存路径；用户在对话框里点「取消」时返回 `null`（此时未写任何文件）。
+ */
+export async function exportSemesterPdf(classId: number): Promise<string | null> {
+  // 浏览器预览模式没有原生对话框，直接抛错而不是返回 null——
+  // null 的语义是"用户在对话框里点了取消"，两者混淆会显示错误提示。
+  if (!isTauri) throw new Error('浏览器预览模式不支持导出，请在桌面端使用')
+  return invoke('export_semester_pdf', { classId })
+}
+
+/** 在资源管理器中打开所在目录并选中该文件（用于"已导出：xxx.pdf"的可点击提示）。 */
+export async function revealPath(path: string): Promise<boolean> {
+  if (!isTauri) return false
+  return invoke('reveal_path', { path })
+}
+
+/** 订正追踪：某班每次作业的订正进度（按作业日期倒序）。 */
+export async function getCorrectionSummary(
+  classId: number,
+): Promise<CorrectionRowDto[]> {
+  if (!isTauri) return mock.correctionSummary(classId)
+  return invoke('get_correction_summary', { classId })
+}
+
+/** 确认一条本机预警（Open → Acknowledged）。返回是否真的翻了状态。 */
+export async function ackWarning(warningId: string): Promise<boolean> {
+  if (!isTauri) return true
+  return invoke('ack_warning', { warningId })
+}
+
+// ── P2P 同事同步（节点生命周期在登录后自动启动）──
+
+/** P2P 状态快照：off（未登录/已关闭）/ starting / on / error（降级单机）。 */
+export async function p2pStatus(): Promise<P2pStatusDto> {
+  if (!isTauri) return mock.p2pStatus()
+  return invoke('p2p_status')
+}
+
+/** 信任一位待确认同事（TOFU）：写 peers.json + 立刻拨号。 */
+export async function p2pTrustPeer(nodeId: string): Promise<void> {
+  if (!isTauri) return
+  return invoke('p2p_trust_peer', { nodeId })
+}
+
+/** 忽略一位待确认同事（下次见到还会再问）。 */
+export async function p2pDismissPeer(nodeId: string): Promise<void> {
+  if (!isTauri) return
+  return invoke('p2p_dismiss_peer', { nodeId })
+}
+
+/** 手动触发一轮网段扫描（「🔄 刷新同事」）。 */
+export async function p2pRescan(): Promise<void> {
+  if (!isTauri) return
+  return invoke('p2p_rescan')
+}
+
+/** 立即跑一轮离线事件包导入（通道 B）。 */
+export async function p2pSyncNow(): Promise<void> {
+  if (!isTauri) return
+  return invoke('p2p_sync_now')
+}
+
+/** 手动添加同事（对 `192.168.1.105:4001` 握手，成功即信任）。 */
+export async function p2pAddPeer(addr: string): Promise<void> {
+  if (!isTauri) return
+  return invoke('p2p_add_peer', { addr })
+}
+
+/** 设置共享交换目录（通道 B）；传空串关闭。 */
+export async function p2pSetSyncFolder(path: string): Promise<void> {
+  if (!isTauri) return
+  return invoke('p2p_set_sync_folder', { path })
 }

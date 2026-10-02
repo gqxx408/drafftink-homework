@@ -20,6 +20,16 @@
 //! - 本机 `submissions`/`assignments`（自己录的）；
 //! - `p2p_remote_events`（同事同步来的，见 `p2p::sync`），按 `author <> 本机 PeerId`
 //!   排除自己发的事件，避免同一笔成绩被算两遍。
+//!
+//! ## 学科维度（#82：不再写死语文）
+//!
+//! 预警按**学科分别算**：语数外的波动特性不同（数学容差 0.7、语文 0.4），
+//! 把全科成绩混在一起既抬高了语文的误报、又抹平了数学的波动。所以：
+//! - 学科**从数据里推**（`assignments.subject` / 远端事件的 `subject`），
+//!   一律经 [`crate::subject::parse`] 归一——中英两种写法（「语文」/ `Chinese`）进同一桶；
+//! - 空学科（老库没录）单独当成一桶、按 `Other` 的中性容差算，不丢老数据；
+//! - `warning_id` 里带上学科段（`p2p-{班级键}-{学号}-{学科}-{类型}`），
+//!   否则同一个学生在同一科上会前后两条预警互相顶掉。
 
 use std::str::FromStr;
 
@@ -35,6 +45,7 @@ use sqlx::{Row, SqlitePool};
 use crate::db::models::LocalWarning;
 use crate::db::worker::{get_warnings_by_class, score_to_percent, upsert_local_warning};
 use crate::p2p::sync::{class_key_of, grade_from_class_name};
+use crate::subject::{canon, label as subject_label, parse as parse_subject};
 
 /// 规则时间窗口（小时）：与 hub 侧 `WarningRule` 默认值一致（14 天）。
 const WINDOW_HOURS: i64 = 336;
@@ -163,9 +174,9 @@ pub async fn seed_default_rules(store: &SharedStore) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 一个学生某科的完整观测（本机 + 远端合并后）。
+/// 一个学生**某一科**的完整观测（本机 + 远端合并后）。
 #[derive(Debug, Default)]
-struct StudentObservations {
+struct SubjectObservations {
     /// 按日期升序的成绩记录（已换算成百分制）。
     records: Vec<ModelScoreRecord>,
     /// 窗口内缺交次数。
@@ -174,27 +185,64 @@ struct StudentObservations {
     assignments_in_window: usize,
 }
 
+/// 一个学生**全班**的完整观测：按学科归一键分桶（空串 = 老库没录学科的那批）。
+#[derive(Debug, Default)]
+struct StudentObservations {
+    /// 分科观测；桶键来自 [`crate::subject::canon`]，中英两种写法已并成一桶。
+    by_subject: std::collections::BTreeMap<String, SubjectObservations>,
+    /// 本机该生**已有 submission 行**的作业归一化键集合（`{date}|{title}`）。
+    /// 远端事件若命中此集合，说明是同一份作业的重复录入，不双计（#83）。
+    local_keys: std::collections::HashSet<String>,
+}
+
+/// 取（或建）某个学科分桶的可变引用。桶键已经是归一后的英文形式（`Chinese`/`""`）。
+fn bucket_mut<'a>(
+    obs: &'a mut StudentObservations,
+    subject_key: &str,
+) -> &'a mut SubjectObservations {
+    obs.by_subject.entry(subject_key.to_string()).or_default()
+}
+
+/// `warning_id` 里的学科段：桶键为空（老库没录学科）时退回 `Subject` 的英文名，
+/// 免得拼出 `p2p-五(3)-0001--drop` 这种双横线 id（`p2p::node` 还要按 `p2p-` 前缀
+/// 反解班级键，id 花掉不影响解析，但没法读）。
+fn id_segment(subject_key: &str, subject: Subject) -> &str {
+    if subject_key.is_empty() {
+        subject.as_str()
+    } else {
+        subject_key
+    }
+}
+
+/// 预警原因前缀的显示名：没录学科的那一桶叫「综合」——它确实是混着多科的一条成绩序列，
+/// 标成「其它」会让老师以为出了什么别的科的事。
+fn display_label(subject_key: &str, subject: Subject) -> &'static str {
+    if subject_key.is_empty() {
+        "综合"
+    } else {
+        subject_label(subject)
+    }
+}
+
 /// 本地预警引擎：拿着 hw.db 连接池与阈值，就能为一个班算出预警并落库。
+///
+/// ⚠️ 引擎**不持有学科**：学科是数据的属性（老师可能一个班语文数学都教），
+/// 由 [`LocalWarningEngine::evaluate_all`] 从库里推出来。engine 里存学科会让
+/// 「同一份数据换个科目算一遍」变成构造两个引擎，是 #82 之前写死 `Subject::Chinese`
+/// 的根因。
 #[derive(Clone)]
 pub struct LocalWarningEngine {
     pool: SqlitePool,
     thresholds: RuleThresholds,
-    subject: Subject,
     /// 本机 PeerId：读远端投影时排除自己发的事件（同一笔成绩只算一次）。
     peer_id: String,
 }
 
 impl LocalWarningEngine {
-    pub fn new(
-        pool: SqlitePool,
-        thresholds: RuleThresholds,
-        subject: Subject,
-        peer_id: String,
-    ) -> Self {
+    pub fn new(pool: SqlitePool, thresholds: RuleThresholds, peer_id: String) -> Self {
         Self {
             pool,
             thresholds,
-            subject,
             peer_id,
         }
     }
@@ -206,14 +254,22 @@ impl LocalWarningEngine {
 
     /// 为某个班级评估全部学生的预警，写入 `local_warnings`，并返回这个班的全部缓存预警。
     ///
-    /// 流程：
+    /// `subject` 传 `None` = 本班**出现的每一科各算一遍**（「全部学科」视图用）；
+    /// 传某个学科名（中英写法都认，如「语文」/ `Chinese`） = 只算该科（界面筛选用）。
+    ///
+    /// 流程（对每个学科独立跑一遍）：
     /// 1. 取该班学生 + 班级同步键 + 年级（从班级名猜）；
-    /// 2. 每个学生合并「本机成绩/缺交」与「同事同步来的成绩/缺交」；
-    /// 3. 班级均分/标准差用同一批合并后的数据算（z-score 才有意义）；
-    /// 4. `hub_core::warning_model` 判定 + 两条可配规则判定；
-    /// 5. 命中的 UPSERT 成 Open（warning_id 稳定，重复评估不会堆重复行）；
+    /// 2. 取本班要算的学科集合（见 [`LocalWarningEngine::subjects_of`]）；
+    /// 3. 每个学生合并「本机成绩/缺交」与「同事同步来的成绩/缺交」；
+    /// 4. **该科**的班级均分/标准差用同一批合并后的数据算（z-score 才有意义）；
+    /// 5. `hub_core::warning_model` 判定 + 两条可配规则判定；
+    /// 6. 命中的 UPSERT 成 Open（warning_id 稳定，重复评估不会堆重复行）；
     ///    本轮不再命中的旧预警翻成 Acknowledged（圆点变绿但留痕）。
-    pub async fn evaluate_all(&self, class_id: i32) -> anyhow::Result<Vec<LocalWarning>> {
+    pub async fn evaluate_all(
+        &self,
+        class_id: i32,
+        subject: Option<&str>,
+    ) -> anyhow::Result<Vec<LocalWarning>> {
         let class = self.load_class(class_id).await?;
         let Some((class_key, class_name)) = class else {
             return Ok(Vec::new());
@@ -227,33 +283,101 @@ impl LocalWarningEngine {
         .fetch_all(&self.pool)
         .await?;
 
-        // ── 1) 先并行不了（sqlite 池串行），逐个学生把观测拉齐 ──
-        let mut observed: Vec<(i32, String, StudentObservations)> = Vec::with_capacity(students.len());
-        for (sid, number) in students {
-            let mut obs = self.collect_observations(&class_key, sid, &number).await?;
-            obs.records.sort_by_key(|r| r.date);
-            for (i, r) in obs.records.iter_mut().enumerate() {
-                r.sequence = i + 1;
-            }
-            observed.push((sid, number, obs));
-        }
-
-        // ── 2) 班级分布：每个学生最新一笔有效成绩的归一化百分比 ──
-        let samples: Vec<f32> = observed
+        let subjects = self.subjects_of(class_id, subject).await?;
+        // 本机**标了名**的学科：远端事件带的是别的学科名时，不能塞进「没录学科」那条
+        // 序列里——那个桶装的是本机没分科的成绩，混进同事的物理卷会算出假趋势。
+        let labeled: std::collections::HashSet<String> = subjects
             .iter()
-            .filter_map(|(_, _, o)| latest_effective_percentage(&o.records, grade))
+            .filter(|(k, _)| !k.is_empty())
+            .map(|(k, _)| k.clone())
             .collect();
-        let stats: ClassStats = class_stats_from_percentages(&samples);
 
-        // ── 3) 逐个学生判定与落库 ──
-        for (sid, number, obs) in &observed {
-            self.evaluate_student(
-                sid, number, &class_key, obs, &stats, grade,
-            )
-            .await?;
+        for (subject_key, subject) in subjects {
+            // ── 1) 先并行不了（sqlite 池串行），逐个学生把该科观测拉齐 ──
+            let mut observed: Vec<(i32, String, StudentObservations)> =
+                Vec::with_capacity(students.len());
+            for (sid, number) in &students {
+                let mut obs = self
+                    .collect_observations(&class_key, *sid, number, &subject_key, &labeled)
+                    .await?;
+                {
+                    let cur = bucket_mut(&mut obs, &subject_key);
+                    cur.records.sort_by_key(|r| r.date);
+                    for (i, r) in cur.records.iter_mut().enumerate() {
+                        r.sequence = i + 1;
+                    }
+                }
+                observed.push((*sid, number.clone(), obs));
+            }
+
+            // ── 2) 该科的班级分布：每个学生最新一笔有效成绩的归一化百分比 ──
+            let samples: Vec<f32> = observed
+                .iter()
+                .filter_map(|(_, _, o)| {
+                    let cur = o.by_subject.get(&subject_key)?;
+                    latest_effective_percentage(&cur.records, grade)
+                })
+                .collect();
+            let stats: ClassStats = class_stats_from_percentages(&samples);
+
+            // ── 3) 逐个学生判定与落库 ──
+            for (sid, number, obs) in &observed {
+                self.evaluate_student(
+                    sid,
+                    number,
+                    &class_key,
+                    obs,
+                    &stats,
+                    grade,
+                    subject,
+                    &subject_key,
+                )
+                .await?;
+            }
         }
 
-        get_warnings_by_class(&self.pool, class_id).await
+        // 返回值跟着筛选走：指定了学科就只回那一科（否则界面筛了数学还会列出语文的行）。
+        match subject.map(canon) {
+            Some(k) => {
+                crate::db::worker::get_warnings_by_class_subject(&self.pool, class_id, &k).await
+            }
+            None => get_warnings_by_class(&self.pool, class_id).await,
+        }
+    }
+
+    /// 本班要算哪些科，返回 `[(归一键, Subject)]`（按固定顺序，保证重算结果稳定）。
+    ///
+    /// - 传了 `subject` → 只返回那一科（界面按科筛选）；
+    /// - 否则查 `assignments` 里该班出现过的学科（**空串也保留**：老库没录学科的老作业
+    ///   单独当一桶按 Other 算，不能因为「没学科」就被整科跳过、老数据永远不预警）；
+    /// - 同一科的中英两种写法（「语文」/`Chinese`）经 [`crate::subject::canon`] 并成一桶，
+    ///   去重后按 语文→数学→英语→其它 的固定序输出。
+    async fn subjects_of(
+        &self,
+        class_id: i32,
+        subject: Option<&str>,
+    ) -> anyhow::Result<Vec<(String, Subject)>> {
+        if let Some(s) = subject {
+            return Ok(vec![(canon(s), parse_subject(s))]);
+        }
+        let raws = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT subject FROM assignments WHERE class_id = ?",
+        )
+        .bind(class_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut out: Vec<(String, Subject)> = Vec::new();
+        for raw in raws {
+            let k = canon(&raw);
+            if out.iter().any(|(x, _)| *x == k) {
+                continue;
+            }
+            out.push((k, parse_subject(&raw)));
+        }
+        // 固定序：语文 → 数学 → 英语 → 其它（空桶排最后，老数据最后算）。
+        out.sort_by_key(|(k, s)| (*s as u8, k.is_empty()));
+        Ok(out)
     }
 
     /// 读班级行 → `(同步键, 班级名)`。
@@ -269,14 +393,29 @@ impl LocalWarningEngine {
         }))
     }
 
-    /// 合并「本机」与「远端」两路数据，得到该生该科的观测。
+    /// 合并「本机」与「远端」两路数据，得到该生**某一科**的观测。
+    ///
+    /// `subject_key` 是归一键（[`crate::subject::canon`] 的输出，如 `"Chinese"`、老库的 `""`）。
+    /// 调用方（[`LocalWarningEngine::evaluate_all`]）对每个要算的学科各调一次，
+    /// 所以本机/远端的**成绩与缺交都只落进这一科的桶**——数学的缺交不会算进语文的预警。
+    ///
+    /// `labeled` 是本机标了名的学科集合，只影响远端事件怎么归位：
+    /// 本机**没录学科**（`subject_key` 为空）的那个桶会**顺带收下**学科名对不上的远端事件——
+    /// 现实中绝大多数作业根本没录学科（`subject` 列默认空串），而同事同步来的事件一定带
+    /// 学科名（`P2pSync` 构造时定的）。若不收，同事补录的成绩就等于没同步过来：
+    /// 本机一条序列、同事一条序列，z-score 与下滑都算不到跨人的变化。
     async fn collect_observations(
         &self,
         class_key: &str,
         student_id: i32,
         student_number: &str,
+        subject_key: &str,
+        labeled: &std::collections::HashSet<String>,
     ) -> anyhow::Result<StudentObservations> {
         let mut obs = StudentObservations::default();
+        // 直接走字段访问（不是 `bucket_mut` 那个整struct 借用）：下面还要同时改
+        // `obs.local_keys`，整表借用的话字段级借用检查会让两者冲突。
+        let cur = obs.by_subject.entry(subject_key.to_string()).or_default();
         let local_class_id = self.class_id_of(student_id).await?;
         let since = (chrono::Local::now() - chrono::Duration::hours(WINDOW_HOURS))
             .format("%Y-%m-%d")
@@ -284,8 +423,8 @@ impl LocalWarningEngine {
 
         // ── 本机：submissions × assignments ──
         let local = sqlx::query(
-            "SELECT a.date AS date, a.exam_type AS exam_type,
-                    sub.status AS status, sub.score AS score
+            "SELECT a.date AS date, a.title AS title, a.exam_type AS exam_type,
+                    a.subject AS subject, sub.status AS status, sub.score AS score
              FROM submissions sub
              JOIN assignments a ON a.id = sub.assignment_id
              WHERE a.class_id = ? AND sub.student_id = ?
@@ -298,13 +437,19 @@ impl LocalWarningEngine {
 
         for r in &local {
             let date: String = r.get("date");
+            let title: String = r.get("title");
             let status: String = r.get("status");
             let exam_type: String = r.get("exam_type");
+            let subject_raw: String = r.get("subject");
             let score: Option<String> = r.get("score");
+            // 归一化键：只要该生在这份作业上有提交行就登记（#83 跨机对账用）。
+            // 与科目无关，全登记——远端任何一科的重复事件都要能在这张集合里对上账。
+            obs.local_keys
+                .insert(crate::p2p::sync::assignment_key(&date, &title));
             if status == "未交" {
                 if date >= since {
-                    obs.missing_in_window += 1;
-                    obs.assignments_in_window += 1;
+                    cur.missing_in_window += 1;
+                    cur.assignments_in_window += 1;
                 }
                 continue;
             }
@@ -312,11 +457,11 @@ impl LocalWarningEngine {
                 continue;
             };
             if date >= since {
-                obs.assignments_in_window += 1;
+                cur.assignments_in_window += 1;
             }
-            obs.records.push(ModelScoreRecord {
+            cur.records.push(ModelScoreRecord {
                 student_id: student_number.to_string(),
-                subject: self.subject,
+                subject: parse_subject(&subject_raw),
                 // 本机成绩一律按百分制存（A/B/C 也换算成百分制），满分固定 100。
                 raw_score: pct,
                 max_score: 100.0,
@@ -328,13 +473,12 @@ impl LocalWarningEngine {
 
         // ── 远端：同事同步来的投影（排除自己发的，防重复计数） ──
         //
-        // ⚠️ 已知限制：作业 id 是**各机自增**的，两台电脑上同一份作业对不上号，
-        // 所以**不能**拿它跟本机作业去比（试过：两份新库的 id 都从 1 开始，会误把
-        // 同事的真数据当成重复丢掉）。跨机对账需要作业的稳定标识，见文件末尾"待办"。
-        // 目前的口径：远端事件按 event_id 幂等；同一份作业两端都录会各算一次，
-        // 靠"一份作业只由一位老师录"的分工约定规避。
+        // 跨机作业对账（#83）：载荷里的 `assignment_id` 已升级为归一化键
+        // `{date}|{title}`（发送端见 `p2p::sync::assignment_key`）。命中本机
+        // `local_keys`（该生在本机这份作业上有提交行）的远端事件视为同一份
+        // 作业的重复录入，跳过不双计；键对不上的（旧事件 / 本机没录）照旧计入。
         let remote = sqlx::query(
-            "SELECT work_type, kind, score, max_score, occurred_at
+            "SELECT assignment_id, subject, work_type, kind, score, max_score, occurred_at
              FROM p2p_remote_events
              WHERE class_key = ? AND student_number = ? AND author <> ?
              ORDER BY occurred_at ASC",
@@ -349,11 +493,26 @@ impl LocalWarningEngine {
             let kind: String = r.get("kind");
             let occurred: String = r.get("occurred_at");
             let date = occurred.get(..10).unwrap_or("").to_string();
+            let remote_key: String = r.get("assignment_id");
+            // 远端事件也带学科（中英写法都可能）：归一键对不上就归到别的科去，
+            // 混进来会算出「同事的物理卷拉低了语文趋势」这种假结论。
+            // 唯一的例外是本机没录学科的桶（见函数注释）。
+            let remote_canon = canon(&r.get::<String, _>("subject"));
+            let belongs = remote_canon == subject_key
+                || (subject_key.is_empty() && !labeled.contains(&remote_canon));
+            if !belongs {
+                continue;
+            }
+            if obs.local_keys.contains(&remote_key) {
+                tracing::debug!(key = %remote_key, "远端事件与本机同一份作业，跳过不双计");
+                continue;
+            }
+            let remote_subject: String = r.get("subject");
             match kind.as_str() {
                 "missing" => {
                     if date >= since {
-                        obs.missing_in_window += 1;
-                        obs.assignments_in_window += 1;
+                        cur.missing_in_window += 1;
+                        cur.assignments_in_window += 1;
                     }
                 }
                 "grade" => {
@@ -362,11 +521,11 @@ impl LocalWarningEngine {
                     let max_score: Option<f64> = r.get("max_score");
                     let work_type: String = r.get("work_type");
                     if date >= since {
-                        obs.assignments_in_window += 1;
+                        cur.assignments_in_window += 1;
                     }
-                    obs.records.push(ModelScoreRecord {
+                    cur.records.push(ModelScoreRecord {
                         student_id: student_number.to_string(),
-                        subject: self.subject,
+                        subject: parse_subject(&remote_subject),
                         raw_score: score as f32,
                         max_score: max_score.unwrap_or(100.0).max(1.0) as f32,
                         work_type: parse_work_type(&work_type),
@@ -381,7 +540,7 @@ impl LocalWarningEngine {
         Ok(obs)
     }
 
-    /// 单个学生：模型判定 + 规则判定 → 落库。
+    /// 单个学生某科：模型判定 + 规则判定 → 落库。
     #[allow(clippy::too_many_arguments)]
     async fn evaluate_student(
         &self,
@@ -391,17 +550,32 @@ impl LocalWarningEngine {
         obs: &StudentObservations,
         stats: &ClassStats,
         grade: u8,
+        subject: Subject,
+        subject_key: &str,
     ) -> anyhow::Result<()> {
-        // 稳定 id 前缀：班级 + 学号，重复评估不会堆重复行。
-        let base = format!("p2p-{class_key}-{student_number}");
+        // 稳定 id 前缀：班级 + 学号 + 学科，重复评估不会堆重复行；学科段不能少——
+        // 一个班语文数学都教的话，同一个人两科各有各的预警，id 撞了会互相顶掉。
+        // 空学科桶（老库没录）用 `Other` 占位，避免拼出 `p2p-x-y--drop` 这种双横线的 id。
+        let base = format!(
+            "p2p-{class_key}-{student_number}-{}",
+            id_segment(subject_key, subject)
+        );
+        // #82 之前的旧格式（无学科段）。参数化后老 id 不会再被“命中/未命中”逻辑管到，
+        // 留着它会在预警页和新的同科预警并排显示两条一样的，所以每轮都顺手清一次。
+        let legacy_base = format!("p2p-{class_key}-{student_number}");
+
+        let cur = obs
+            .by_subject
+            .get(subject_key)
+            .ok_or_else(|| anyhow::anyhow!("学科 {subject_key} 没有观测数据"))?;
 
         let results = evaluate_warning(
-            &obs.records,
+            &cur.records,
             stats,
-            obs.missing_in_window,
-            obs.assignments_in_window,
+            cur.missing_in_window,
+            cur.assignments_in_window,
             grade,
-            self.subject,
+            subject,
         );
 
         // ── A. 模型判定（与 hub 侧同一份 warning_model） ──
@@ -414,7 +588,7 @@ impl LocalWarningEngine {
                     self.push(
                         *student_id,
                         &format!("{base}-model"),
-                        &format!("{}：{}", self.subject, res.reason),
+                        &format!("{}：{}", display_label(subject_key, subject), res.reason),
                         &res.severity.to_string(),
                     )
                     .await?;
@@ -424,7 +598,7 @@ impl LocalWarningEngine {
                     self.push(
                         *student_id,
                         &format!("{base}-consistency"),
-                        &format!("{}：{}", self.subject, res.reason),
+                        &format!("{}：{}", display_label(subject_key, subject), res.reason),
                         &res.severity.to_string(),
                     )
                     .await?;
@@ -435,7 +609,7 @@ impl LocalWarningEngine {
         // ── B. 可配规则：成绩下滑（阈值来自 hub.db 的 WarningRule） ──
         // 归一化公式抽成 `normalized_percentage`：与 hub-core 逐字一致，且有对拍单测
         // （`test_normalization_matches_hub_core`）防止两处实现漂移。
-        let pcts: Vec<f32> = obs.records.iter().map(normalized_percentage).collect();
+        let pcts: Vec<f32> = cur.records.iter().map(normalized_percentage).collect();
         let drops = consecutive_drops(&pcts, self.thresholds.drop_threshold);
         let hit_drop = drops >= self.thresholds.drop_consecutive && pcts.len() >= 2;
         if hit_drop {
@@ -445,8 +619,11 @@ impl LocalWarningEngine {
                 *student_id,
                 &format!("{base}-drop"),
                 &format!(
-                    "最近成绩 {:.0} 分，较上次下滑 {:.0} 分（阈值 {}）",
-                    pcts[n - 1], delta, self.thresholds.drop_threshold
+                    "{}：最近成绩 {:.0} 分，较上次下滑 {:.0} 分（阈值 {}）",
+                    display_label(subject_key, subject),
+                    pcts[n - 1],
+                    delta,
+                    self.thresholds.drop_threshold
                 ),
                 &Severity::High.to_string(),
             )
@@ -455,10 +632,10 @@ impl LocalWarningEngine {
 
         // ── C. 可配规则：缺交次数 ──
         let m = self.thresholds.missing_count;
-        let hit_missing = obs.missing_in_window >= m;
+        let hit_missing = cur.missing_in_window >= m;
         if hit_missing {
             // ≥ 阈值 → 中；再多一次 → 高（沿用旧版的两级严重度）。
-            let severity = if obs.missing_in_window > m {
+            let severity = if cur.missing_in_window > m {
                 Severity::High
             } else {
                 Severity::Medium
@@ -467,9 +644,10 @@ impl LocalWarningEngine {
                 *student_id,
                 &format!("{base}-missing"),
                 &format!(
-                    "近 {} 天缺交 {} 次作业（阈值 {m}）",
+                    "{}：近 {} 天缺交 {} 次作业（阈值 {m}）",
+                    display_label(subject_key, subject),
                     WINDOW_HOURS / 24,
-                    obs.missing_in_window
+                    cur.missing_in_window
                 ),
                 &severity.to_string(),
             )
@@ -486,6 +664,11 @@ impl LocalWarningEngine {
             if !hit {
                 self.clear(&format!("{base}-{kind}")).await?;
             }
+        }
+        // 参数化前的旧 id（无学科段）一起收尾：它们不在上面的命中集合里，
+        // 不清掉就会在预警页和新版同科预警并排显示成两条。
+        for kind in ["model", "consistency", "drop", "missing"] {
+            self.clear(&format!("{legacy_base}-{kind}")).await?;
         }
         Ok(())
     }
@@ -568,18 +751,18 @@ fn parse_date(d: &str) -> chrono::DateTime<chrono::Utc> {
 /// 门面用：用默认阈值（与 hub.db 里 `WarningRule` 默认一致）为本班算一遍预警并落库，
 /// 返回本班缓存的 `LocalWarning` 列表。判定主体仍是 `hub_core::warning_model`（与中枢同源）。
 ///
+/// `subject` 传 `None` = 本班出现的**每一科各算一遍**；传学科名（中英写法都认）
+/// = 只算那一科（预警页按科目筛选时用）。
+///
 /// 这是 `commands::facade::get_warnings` 的唯一出口——不另起第二套阈值，杜绝两处漂移。
 pub async fn evaluate_class_warnings(
     pool: &SqlitePool,
     class_id: i32,
+    subject: Option<&str>,
 ) -> anyhow::Result<Vec<LocalWarning>> {
-    let engine = LocalWarningEngine::new(
-        pool.clone(),
-        RuleThresholds::default(),
-        Subject::Chinese,
-        "local".to_string(),
-    );
-    engine.evaluate_all(class_id).await
+    let engine =
+        LocalWarningEngine::new(pool.clone(), RuleThresholds::default(), "local".to_string());
+    engine.evaluate_all(class_id, subject).await
 }
 
 #[cfg(test)]
@@ -734,12 +917,219 @@ mod tests {
             );
         }
     }
+
+    /// #83 跨机作业对账：远端事件命中本机归一化键 → 不双计；键对不上 → 照旧计入。
+    #[tokio::test]
+    async fn test_remote_dedup_by_assignment_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = dir.path().join("hw.db").to_string_lossy().to_string();
+        let pool = crate::db::init_db_at(&url).await.unwrap();
+
+        // 最小外键链：users → classes → students → assignments → submissions
+        sqlx::query("INSERT INTO users (id, username, password_hash, display_name, created_at) VALUES (1, 't', 'h', 'T', '2026-01-01T00:00:00Z')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO classes (id, teacher_id, name, class_uid) VALUES (1, 1, '五(3)', '')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO students (id, class_id, name, student_number) VALUES (1, 1, '张三', '0001')")
+            .execute(&pool).await.unwrap();
+        // 本机作业：2026-10-01「课时练习1」，张三有分 85
+        sqlx::query("INSERT INTO assignments (id, class_id, date, subject, title, exam_type) VALUES (10, 1, '2026-10-01', '语文', '课时练习1', 'regular')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO submissions (assignment_id, student_id, status, score, correction_status, wrong_questions, grade_level, hub_synced) VALUES (10, 1, '已交', '85', '无需订正', NULL, NULL, FALSE)")
+            .execute(&pool).await.unwrap();
+
+        let class_key = crate::p2p::class_key_of(1, "五(3)", "");
+        let key_today = crate::p2p::sync::assignment_key("2026-10-01", "课时练习1");
+        let remote_row = |id: &str, akey: &str, score: f64| {
+            format!(
+                "INSERT INTO p2p_remote_events (event_id, class_key, student_number, assignment_id, subject, work_type, kind, score, max_score, author, teacher_name, occurred_at)
+                 VALUES ('{id}', '{class_key}', '0001', '{akey}', '语文', 'regular', 'grade', {score}, 100.0, 'peerB', '李老师', '2026-10-01T10:00:00')"
+            )
+        };
+        // 同键（两端录了同一份作业）+ 旧格式不同键
+        sqlx::query(&remote_row("e1", &key_today, 80.0)).execute(&pool).await.unwrap();
+        sqlx::query(&remote_row("e2", "999", 70.0)).execute(&pool).await.unwrap();
+
+        let engine = LocalWarningEngine::new(
+            pool.clone(),
+            RuleThresholds::default(),
+            "self-peer".into(),
+        );
+        let obs = engine
+            .collect_observations(&class_key, 1, "0001", "Chinese", &Default::default())
+            .await
+            .unwrap();
+
+        // 本机 1 条（85）+ 同键远端被去重 + 不同键远端计入 1 条（70）= 2 条
+        let cur = obs.by_subject.get("Chinese").expect("语文桶应存在");
+        assert_eq!(cur.records.len(), 2, "同键远端不双计，异键远端计入");
+        assert_eq!(cur.records[0].raw_score, 85.0);
+        assert_eq!(cur.records[1].raw_score, 70.0);
+        assert!(
+            obs.local_keys.contains(&key_today),
+            "本机键集合应含 {key_today}"
+        );
+    }
+
+    // ── #82：学科参数化 ──
+
+    /// #82 核心验收：同一个学生同一批分数，语文与数学必须算出**不相干的两套预警**。
+    ///
+    /// 场景：该生语文作业均分 83.5、考试均分 60，gap=23.5 个百分点。
+    /// 一致性检测阈值 = 学段基准（初中 20）+ 学科增减：语文 22、数学 25。
+    /// → 语文该触发（23.5 > 22）、数学不该触发（23.5 ≤ 25）。
+    /// 写死 `Subject::Chinese` 的时候，这套数学容差根本进不来。
+    #[tokio::test]
+    async fn test_same_scores_differ_by_subject() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = dir.path().join("hw.db").to_string_lossy().to_string();
+        let pool = crate::db::init_db_at(&url).await.unwrap();
+
+        sqlx::query("INSERT INTO users (id, username, password_hash, display_name, created_at) VALUES (1, 't', 'h', 'T', '2026-01-01T00:00:00Z')")
+            .execute(&pool).await.unwrap();
+        // 「初一(2)」→ grade 7（初中），一致性阈值基准 20。
+        sqlx::query("INSERT INTO classes (id, teacher_id, name, class_uid) VALUES (1, 1, '初一(2)', '')")
+            .execute(&pool).await.unwrap();
+        // 两个学生做班级分布用：一高一低，别让 z-score 把样本带偏。
+        for (sid, num) in [(1, "0001"), (2, "0002")] {
+            sqlx::query(&format!(
+                "INSERT INTO students (id, class_id, name, student_number) VALUES ({sid}, 1, '学生{sid}', '{num}')"
+            ))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // 语文作业（日常作业 83.5）+ 语文考试（常规 60）
+        sqlx::query("INSERT INTO assignments (id, class_id, date, subject, title, exam_type) VALUES (20, 1, '2026-09-20', '语文', '语文作业一', 'homework')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO assignments (id, class_id, date, subject, title, exam_type) VALUES (21, 1, '2026-09-25', '语文', '语文单元测', 'regular')")
+            .execute(&pool).await.unwrap();
+        for sid in [1, 2] {
+            sqlx::query(&format!(
+                "INSERT INTO submissions (assignment_id, student_id, status, score, correction_status, wrong_questions, grade_level, hub_synced) VALUES (20, {sid}, '已交', '83.5', '无需订正', NULL, NULL, FALSE)"
+            ))
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(&format!(
+                "INSERT INTO submissions (assignment_id, student_id, status, score, correction_status, wrong_questions, grade_level, hub_synced) VALUES (21, {sid}, '已交', '60', '无需订正', NULL, NULL, FALSE)"
+            ))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let engine = LocalWarningEngine::new(
+            pool.clone(),
+            RuleThresholds::default(),
+            "self-peer".into(),
+        );
+
+        // ① 只算语文：gap 23.5 > 22 → 触发一致性预警
+        let cn = engine
+            .evaluate_all(1, Some("语文"))
+            .await
+            .unwrap();
+        assert!(
+            cn.iter().any(|w| w.warning_id.ends_with("-consistency")
+                && w.status == "Open"
+                && w.reason.contains("作业均分")),
+            "语文（容差 22）应触发一致性预警，实际：{cn:?}"
+        );
+
+        // ② 只算数学：同一批分数在数学（容差 25）下不该触发
+        let ma = engine
+            .evaluate_all(1, Some("Math"))
+            .await
+            .unwrap();
+        assert!(
+            !ma.iter().any(|w| w.warning_id.ends_with("-consistency")),
+            "数学（容差 25）不该触发一致性预警，实际：{ma:?}"
+        );
+    }
+
+    /// #82 验收：`warning_id` 必须带学科段（否则跨学科共班的预警会互相顶掉），
+    /// 且「全部学科」会各算一遍、老格式 id 被清理。
+    #[tokio::test]
+    async fn test_warning_id_carries_subject_and_clears_legacy() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = dir.path().join("hw.db").to_string_lossy().to_string();
+        let pool = crate::db::init_db_at(&url).await.unwrap();
+
+        sqlx::query("INSERT INTO users (id, username, password_hash, display_name, created_at) VALUES (1, 't', 'h', 'T', '2026-01-01T00:00:00Z')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO classes (id, teacher_id, name, class_uid) VALUES (1, 1, '初一(2)', '')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO students (id, class_id, name, student_number) VALUES (1, 1, '张三', '0001')")
+            .execute(&pool).await.unwrap();
+
+        // 语文 + 数学两科各一次缺交（近 14 天）→ 缺交规则（阈值 2）在每科各触发一次
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        for (aid, subj) in [(30, "语文"), (31, "Math")] {
+            sqlx::query(&format!(
+                "INSERT INTO assignments (id, class_id, date, subject, title, exam_type) VALUES ({aid}, 1, '{today}', '{subj}', '作业{aid}', 'homework')"
+            ))
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(&format!(
+                "INSERT INTO submissions (assignment_id, student_id, status, score, correction_status, wrong_questions, grade_level, hub_synced) VALUES ({aid}, 1, '未交', NULL, '无需订正', NULL, NULL, FALSE)"
+            ))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let engine = LocalWarningEngine::new(
+            pool.clone(),
+            RuleThresholds::default(),
+            "self-peer".into(),
+        );
+
+        // 老格式：学科参数化之前落库的预警（无学科段）
+        sqlx::query("INSERT INTO local_warnings (student_id, warning_id, reason, severity, status, created_at) VALUES (1, 'p2p-初一(2)-0001-model', '旧版语文预警', 'High', 'Open', '2026-10-01T00:00:00Z')")
+            .execute(&pool).await.unwrap();
+
+        let all = engine.evaluate_all(1, None).await.unwrap();
+        let missing: Vec<&str> = all
+            .iter()
+            .filter(|w| w.warning_id.ends_with("-missing"))
+            .map(|w| w.warning_id.as_str())
+            .collect();
+        assert_eq!(
+            missing.len(),
+            2,
+            "语文/数学两科应各算一次缺交：{missing:?}"
+        );
+        assert!(
+            missing.iter().any(|id| id.contains("Chinese")),
+            "语文预警 id 要带学科段：{missing:?}"
+        );
+        assert!(
+            missing.iter().any(|id| id.contains("Math")),
+            "数学预警 id 要带学科段：{missing:?}"
+        );
+        assert!(
+            missing.iter().all(|id| !id.contains("p2p-初一(2)-0001-model-") || id.contains("Chinese")),
+            "缺交 id 不应被旧 id 顶掉：{missing:?}"
+        );
+
+        // 旧格式那一条（无学科段）必须被收尾成 Acknowledged，否则预警页两条重复
+        let legacy = sqlx::query_scalar::<_, String>(
+            "SELECT status FROM local_warnings WHERE warning_id = 'p2p-初一(2)-0001-model'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(legacy, "Acknowledged", "旧格式预警应被清成已确认");
+    }
 }
 
 // ── 待办（已知边界，不影响当前主线） ──
-// 1. **跨机器作业标识**：现在远端事件的 `assignment_id` 是对端本机的自增 id，只能当
-//    不透明令牌用。要支持"同一份作业两端都录、只算一次"，需要给作业加一个稳定标识
-//    （如 `{date}|{title}` 归一化键或 UUID）并随事件一起广播。
+// 1. **跨机器作业标识**：✅ 已解决（2026-10-02，#83）。载荷 `assignment_id` 升级为
+//    归一化键 `{date}|{title}`（发送端 `p2p::sync::assignment_key`），引擎按
+//    `obs.local_keys` 对账去重——同一份作业两端都录只算一次；旧格式事件（纯自增 id）
+//    键对不上本机作业，按旧行为计入，天然向后兼容。
 // 2. **hub.db 侧的班级维度**：hub-core 的 `StudentProfile.class_id` 由事件链路写入时
 //    为空（DomainEvent 里没带班级），所以 hub 侧模型的 z 分量对聚合档案不生效。
 //    本机预警不受影响（用的是 hw.db 里的班级分布）。若要启用，需在 hub-core 的

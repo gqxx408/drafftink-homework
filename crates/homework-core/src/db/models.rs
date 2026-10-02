@@ -3,6 +3,7 @@
 //! 大白话：`sqlx::FromRow` 会帮我们把数据库里的一行数据，自动“翻译”成一个结构体，
 //! 这样代码里就可以直接写 `class.name` 而不是手动去抠数据库的每一列。
 
+use serde::Serialize;
 use sqlx::FromRow;
 use std::str::FromStr;
 
@@ -15,6 +16,7 @@ use std::str::FromStr;
 ///   但因**无人监考**不计入考试均分，同时参与"作业 vs 考试"的一致性提示。
 /// - `"quiz"`    → 随堂测
 /// - `"mock"`    → 模考
+/// - `"midterm"` → 期中考试
 /// - `"final"`   → 期末考试
 /// - `"competition"` → 竞赛
 ///
@@ -27,17 +29,21 @@ pub enum ExamType {
     Homework,
     Quiz,
     Mock,
+    /// 期中考试：与期末同级（难度系数 1.0），独占一个变体以便从
+    /// 学期总评的考试小节里单独列一行（"期中考试"而不是笼统的"期末考"）。
+    Midterm,
     Final,
     Competition,
 }
 
 impl ExamType {
     /// 全部取值，供下拉框按固定顺序展示。
-    pub const ALL: [ExamType; 6] = [
+    pub const ALL: [ExamType; 7] = [
         ExamType::Regular,
         ExamType::Homework,
         ExamType::Quiz,
         ExamType::Mock,
+        ExamType::Midterm,
         ExamType::Final,
         ExamType::Competition,
     ];
@@ -49,6 +55,7 @@ impl ExamType {
             ExamType::Homework => "homework",
             ExamType::Quiz => "quiz",
             ExamType::Mock => "mock",
+            ExamType::Midterm => "midterm",
             ExamType::Final => "final",
             ExamType::Competition => "competition",
         }
@@ -61,6 +68,7 @@ impl ExamType {
             ExamType::Homework => "回家作业",
             ExamType::Quiz => "随堂测",
             ExamType::Mock => "模考",
+            ExamType::Midterm => "期中考试",
             ExamType::Final => "期末考",
             ExamType::Competition => "竞赛",
         }
@@ -81,7 +89,11 @@ impl ExamType {
     pub fn is_exam(&self) -> bool {
         matches!(
             self,
-            ExamType::Regular | ExamType::Mock | ExamType::Final | ExamType::Competition
+            ExamType::Regular
+                | ExamType::Mock
+                | ExamType::Midterm
+                | ExamType::Final
+                | ExamType::Competition
         )
     }
 }
@@ -103,6 +115,7 @@ impl std::str::FromStr for ExamType {
             "quiz" => ExamType::Quiz,
             "homework" | "回家作业" | "回家作业 ✏️" => ExamType::Homework,
             "mock" => ExamType::Mock,
+            "midterm" | "期中考试" | "期中" => ExamType::Midterm,
             "final" => ExamType::Final,
             "competition" => ExamType::Competition,
             // 空串、NULL 字符串、未知值一律视为常规作业
@@ -201,6 +214,22 @@ pub struct LocalWarning {
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// 订正追踪面板的一行：某次作业的订正进度（UI doc「订正追踪」）。
+///
+/// 口径：`total` = 该作业的提交行数；`pending` = 待订正；`done` = 已订正；
+/// `re_correct` = 二次订正（老师批了还要再改一遍的）。无需订正/免做不计入待订正。
+#[derive(Debug, Clone, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct CorrectionRow {
+    pub assignment_id: i32,
+    pub date: String,
+    pub title: String,
+    pub total: i64,
+    pub pending: i64,
+    pub done: i64,
+    pub re_correct: i64,
+}
+
 /// 交作业明细（对应 `submissions` 表；一张作业 × 一个学生 = 一行）
 ///
 /// - `status`：已交 / 未交 / 补交 / 免做
@@ -226,8 +255,9 @@ pub struct Submission {
 
 /// 知识点（对应 `knowledge_points` 表）。
 ///
-/// 每科目一棵树：`parent_id` 指向父知识点（根节点为 `NULL`）。父知识点不单独出题，
-/// 其掌握度由子节点按出题次数加权聚合（见 [`crate::mistake::mastery`]）。
+/// 每科目一棵树：`parent_id` 指向父知识点（根节点为 `NULL`），**深度不限**——
+/// 「章 → 节 → 考点」三级起步。父知识点不单独出题，其掌握度由子节点按出题次数
+/// 加权聚合（见 [`crate::mistake::mastery`]）。
 #[allow(dead_code)]
 #[derive(Debug, Clone, FromRow)]
 pub struct KnowledgePoint {
@@ -235,6 +265,18 @@ pub struct KnowledgePoint {
     pub subject: String,
     pub parent_id: Option<i32>,
     pub name: String,
+}
+
+/// 知识点视图（列表/下拉用）：在存储字段上附加 **DFS 序下的树深**（根 = 0），
+/// 前端照 `depth` 缩进即可渲染任意层级，不用自己组树。
+#[derive(Debug, Clone, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct KnowledgePointView {
+    pub id: i32,
+    pub subject: String,
+    pub parent_id: Option<i32>,
+    pub name: String,
+    pub depth: i32,
 }
 
 /// 一条错题记录（对应 `wrong_questions` 表）。
@@ -329,7 +371,7 @@ mod tests {
     #[test]
     fn test_homework_variant_roundtrip() {
         assert!(ExamType::ALL.contains(&ExamType::Homework), "下拉框要有它");
-        assert_eq!(ExamType::ALL.len(), 6, "ALL 的长度必须跟上枚举数");
+        assert_eq!(ExamType::ALL.len(), 7, "ALL 的长度必须跟上枚举数");
         assert_eq!(ExamType::Homework.as_str(), "homework");
         assert_eq!(ExamType::Homework.label(), "回家作业");
         assert_eq!(ExamType::Homework.menu_label(), "回家作业 ✏️");
@@ -343,6 +385,25 @@ mod tests {
 
         // 显示（=落库值）与中枢约定一致。
         assert_eq!(ExamType::Homework.to_string(), "homework");
+    }
+
+    /// 期中考试（2026-10-02 新增）：与期末同级——算考试（进考试均分与总评的小节）、
+    /// 难度系数 1.0（归一化后和常规考试可比），且中英文写法都能解析。
+    #[test]
+    fn test_midterm_variant_roundtrip() {
+        assert!(ExamType::ALL.contains(&ExamType::Midterm), "下拉框要有它");
+        assert_eq!(ExamType::Midterm.as_str(), "midterm", "落库串必须与中枢约定一致");
+        assert_eq!(ExamType::Midterm.label(), "期中考试");
+        assert_eq!(ExamType::Midterm.menu_label(), "期中考试");
+        assert!(ExamType::Midterm.is_exam(), "期中考试有监考，应计入考试均分");
+        assert_eq!("midterm".parse::<ExamType>(), Ok(ExamType::Midterm));
+        assert_eq!("MIDTERM".parse::<ExamType>(), Ok(ExamType::Midterm));
+        assert_eq!("期中".parse::<ExamType>(), Ok(ExamType::Midterm));
+        assert_eq!("期中考试".parse::<ExamType>(), Ok(ExamType::Midterm));
+        assert_eq!(ExamType::Midterm.to_string(), "midterm");
+        // 新增变体不能偷走别人的落库值："final" 仍是期末，"regular" 仍是常规。
+        assert_eq!("final".parse::<ExamType>(), Ok(ExamType::Final));
+        assert_eq!("competition".parse::<ExamType>(), Ok(ExamType::Competition));
     }
 
     /// 老数据不受影响：空串/未知值仍回退成常规作业。

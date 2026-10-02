@@ -3,6 +3,8 @@ import ClassesView from '@/views/ClassesView.vue'
 import GradesView from '@/views/GradesView.vue'
 import WarningsView from '@/views/WarningsView.vue'
 import MistakeView from '@/views/MistakeView.vue'
+import KpManageView from '@/views/KpManageView.vue'
+import HeatmapView from '@/views/HeatmapView.vue'
 import LoginView from '@/views/LoginView.vue'
 import { store } from '@/store'
 
@@ -16,6 +18,8 @@ const router = createRouter({
     { path: '/grades', name: 'grades', component: GradesView },
     { path: '/warnings', name: 'warnings', component: WarningsView },
     { path: '/mistakes', name: 'mistakes', component: MistakeView },
+    { path: '/heatmap', name: 'heatmap', component: HeatmapView },
+    { path: '/kp-manage', name: 'kp-manage', component: KpManageView },
   ],
 })
 

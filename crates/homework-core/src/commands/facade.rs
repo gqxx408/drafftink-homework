@@ -19,31 +19,36 @@
 //! > 拿到池后即可无状态地调用其余函数。
 
 use crate::db::models::{
-    Assignment, Class, ExamType, LocalWarning, Student, Submission, SubmissionDelta, User,
-    XlsxImportReport,
+    Assignment, Class, CorrectionRow, ExamType, KnowledgePointView, LocalWarning, Student,
+    Submission, SubmissionDelta, User, XlsxImportReport,
 };
 use crate::db::models::WrongQuestion;
 use crate::db::worker::{
     add_assignment as worker_add_assignment, add_class as worker_add_class,
-    aggregate_semester, delete_class as worker_delete_class, get_all_submissions,
-    get_assignments, get_classes, get_students, import_students_from_bytes,
+    aggregate_semester_with_exams, delete_class as worker_delete_class,
+    get_all_submissions, get_assignments, get_classes, get_students,
+    import_students_from_bytes,
     login_user as worker_login, register_user as worker_register,
     save_submission as worker_save_submission,
     save_submissions_bulk as worker_save_submissions_bulk,
 };
-use crate::mistake::{ErrorCause, KpMasteryView, RedoResult, ReviewItem};
+use crate::mistake::{ClassHeatmap, ErrorCause, KpMasteryView, RedoResult, ReviewItem};
 use crate::db::worker::{
     add_wrong_question as worker_add_wrong_question,
+    create_knowledge_point as worker_create_kp,
+    delete_knowledge_point as worker_delete_kp,
+    get_class_heatmap as worker_get_class_heatmap,
     get_review_queue as get_review_queue_worker,
     get_student_mastery as get_student_mastery_worker,
+    list_knowledge_points as worker_list_kps,
     record_redo as worker_record_redo,
 };
 use crate::db;
 use crate::hub;
 use crate::p2p::peers::PeerStore;
 use crate::p2p::sync::P2pSync;
-use crate::report::semester_pdf::{AssignmentScoreRow, DimensionData, SemesterReport, resolve_cjk_font_path};
-use crate::report::{build_report, compute_dimensions};
+use crate::report::semester_pdf::{AssignmentScoreRow, ExamScoreRow, SemesterReport, resolve_cjk_font_path};
+use crate::report::{build_report, compute_class_percentiles};
 use anyhow::{Context, Result};
 use sqlx::SqlitePool;
 
@@ -197,8 +202,15 @@ pub async fn upsert_submissions_bulk(
 ///
 /// 会先为本班跑一遍预警计算并落库 `local_warnings`，再返回该班缓存列表
 /// （供界面左侧圆点上色：Open 红/黄、Acknowledged 绿、无 灰）。
-pub async fn get_warnings(pool: &SqlitePool, class_id: i32) -> Result<Vec<LocalWarning>> {
-    hub::evaluate_class_warnings(pool, class_id).await
+///
+/// `subject` 传 `None` = 本班出现的每一科各算一遍（预警页默认视图）；
+/// 传学科名（中英写法都认，如「语文」/`Chinese`）= 只算那一科。
+pub async fn get_warnings(
+    pool: &SqlitePool,
+    class_id: i32,
+    subject: Option<String>,
+) -> Result<Vec<LocalWarning>> {
+    hub::evaluate_class_warnings(pool, class_id, subject.as_deref()).await
 }
 
 /// 触发一轮 P2P 同步（离线事件包导入；通道 B）。
@@ -216,10 +228,10 @@ pub async fn sync_now(
 
 /// 导出某班学期末总评 PDF 的字节流（多页，每生一页；不落盘）。
 ///
-/// 数据准备（`aggregate_semester` + `compute_dimensions` + `build_report`）与渲染
-/// （`SemesterReport::render_class_pdf`）全在本 crate 内完成，egui / Tauri 共享同一份。
+/// 数据准备（`aggregate_semester_with_exams` + `compute_class_percentiles` + `build_report`）
+/// 与渲染（`SemesterReport::render_class_pdf`）全在本 crate 内完成，egui / Tauri 共享同一份。
 pub async fn export_pdf(pool: &SqlitePool, class_id: i32) -> Result<Vec<u8>> {
-    let stats = aggregate_semester(pool, class_id).await?;
+    let (stats, exams) = aggregate_semester_with_exams(pool, class_id).await?;
     if stats.is_empty() {
         anyhow::bail!("班级没有学生，无法导出 PDF");
     }
@@ -228,17 +240,28 @@ pub async fn export_pdf(pool: &SqlitePool, class_id: i32) -> Result<Vec<u8>> {
         .fetch_optional(pool)
         .await?
         .unwrap_or_default();
+    // 学期：classes.semester 列一直存在，但 add_class 从没写过——先回落，避免报告里是空字符串。
+    let semester: String = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT semester FROM classes WHERE id = ?",
+    )
+    .bind(class_id)
+    .fetch_optional(pool)
+    .await?
+    .flatten()
+    .filter(|s| !s.trim().is_empty())
+    .unwrap_or_else(|| format!("{} 学期", chrono::Utc::now().format("%Y")));
 
     let assignments = get_assignments(pool, class_id).await?;
     let submissions = get_all_submissions(pool, class_id).await?;
+    // 六维数据 + 综合得分班内百分位（一次算全班，避免每生各算一遍导致口径漂移）
+    let class_dims = compute_class_percentiles(&stats);
 
     let reports: Vec<SemesterReport> = stats
         .iter()
-        .map(|s| {
-            // 6 维数据准备（纯函数，与 egui 端同一份实现）
-            let dims = compute_dimensions(&stats, s.student_id)
-                .unwrap_or_else(|| core::array::from_fn(|_| DimensionData::default()));
-            // 该生每次作业的“成绩/等第/订正”明细
+        .enumerate()
+        .map(|(idx, s)| {
+            let (dims, _) = class_dims[idx].clone();
+            // 该生每次作业的"成绩/等第/订正"明细
             let rows: Vec<AssignmentScoreRow> = assignments
                 .iter()
                 .map(|a| {
@@ -256,7 +279,20 @@ pub async fn export_pdf(pool: &SqlitePool, class_id: i32) -> Result<Vec<u8>> {
                     }
                 })
                 .collect();
-            build_report(s, dims, &class_name, rows)
+            // 期中/期末等考试分数（用户要求用分数呈现，不转等级）
+            let exam_rows: Vec<ExamScoreRow> = exams
+                .iter()
+                .filter_map(|e| {
+                    e.scores.get(&s.student_id).map(|score| ExamScoreRow {
+                        label: e.label.clone(),
+                        date: e.date.clone(),
+                        score: *score,
+                        class_avg: e.class_avg,
+                        is_exam: true,
+                    })
+                })
+                .collect();
+            build_report(s, dims, &class_name, &semester, exam_rows, rows)
         })
         .collect();
 
@@ -326,6 +362,57 @@ pub async fn record_redo(
     passed: bool,
 ) -> Result<RedoResult> {
     worker_record_redo(pool, review_id, passed).await
+}
+
+// ───────────────────────────── 知识点管理（查/建/删） ─────────────────────────────
+
+/// 某科目的全部知识点（DFS 序 + 树深），管理页与补标下拉共用。
+pub async fn list_knowledge_points(
+    pool: &SqlitePool,
+    subject: &str,
+) -> Result<Vec<KnowledgePointView>> {
+    worker_list_kps(pool, subject).await
+}
+
+/// 新建知识点（可挂父级），返回新 id。
+pub async fn create_knowledge_point(
+    pool: &SqlitePool,
+    subject: &str,
+    parent_id: Option<i32>,
+    name: &str,
+) -> Result<i32> {
+    worker_create_kp(pool, subject, parent_id, name).await
+}
+
+/// 删除知识点（有练习记录或子节点时拒绝），返回被删 id。
+pub async fn delete_knowledge_point(pool: &SqlitePool, kp_id: i32) -> Result<i32> {
+    worker_delete_kp(pool, kp_id).await
+}
+
+/// 班级热力图（doc 3.4 教学盲区检测）：行=学生、列=知识点。走班级越权闸。
+pub async fn get_class_heatmap(
+    pool: &SqlitePool,
+    teacher_id: i32,
+    class_id: i32,
+    subject: &str,
+) -> Result<ClassHeatmap> {
+    assert_class_owner(pool, teacher_id, class_id).await?;
+    worker_get_class_heatmap(pool, class_id, subject).await
+}
+
+/// 订正追踪：某班每次作业的订正进度（越权闸）。
+pub async fn correction_summary(
+    pool: &SqlitePool,
+    teacher_id: i32,
+    class_id: i32,
+) -> Result<Vec<CorrectionRow>> {
+    assert_class_owner(pool, teacher_id, class_id).await?;
+    db::worker::correction_summary(pool, class_id).await
+}
+
+/// 确认一条本机预警（Open → Acknowledged）。教师归属闸在 worker 内校验。
+pub async fn ack_warning(pool: &SqlitePool, teacher_id: i32, warning_id: &str) -> Result<bool> {
+    db::worker::ack_warning(pool, teacher_id, warning_id).await
 }
 
 #[cfg(test)]
@@ -684,5 +771,289 @@ mod tests {
             assert!(p <= ceiling, "连续做错，掌握度最多抬到 {ceiling}：{p}");
             assert!(p < 0.6, "反复出错不该摸到「不稳定」线：{p}");
         }
+    }
+
+    /// 知识点管理：建父子 → 列表父在前；同名/跨科目挂父被拒；有练习记录或子节点禁删。
+    #[tokio::test]
+    async fn test_knowledge_point_crud_guards() {
+        let pool = temp_pool().await;
+        let (_t, class_id, _aid, student_id, kps) = seed_mistake_context(&pool).await;
+        let _ = class_id;
+        let (parent, child1, _child2) = (kps[0], kps[1], kps[2]);
+
+        // 列表：seed 已建 1 父 2 子，父必须排在最前
+        let kps_all = list_knowledge_points(&pool, "数学").await.unwrap();
+        assert_eq!(kps_all.len(), 3, "数学应有三条");
+        assert_eq!(kps_all[0].id, parent, "父知识点排在最前");
+        assert!(kps_all[0].parent_id.is_none());
+        assert_eq!(kps_all[1].parent_id, Some(parent));
+
+        // 同章节同名 → 拒绝；空名 → 拒绝
+        assert!(create_knowledge_point(&pool, "数学", Some(parent), "判别式")
+            .await
+            .is_err(), "同章节同名应被 UNIQUE 语义拒绝");
+        assert!(create_knowledge_point(&pool, "数学", None, "  ")
+            .await
+            .is_err(), "纯空白名称应被拒绝");
+
+        // 父子必须同科目
+        let other_parent = create_knowledge_point(&pool, "物理", None, "力学").await.unwrap();
+        assert!(
+            create_knowledge_point(&pool, "数学", Some(other_parent), "浮力")
+                .await
+                .is_err(),
+            "跨科目挂父应被拒绝"
+        );
+
+        // 删除守卫：child1 已有错题记录（seed 里没录，这里录一条）→ 禁删；
+        // parent 有子节点 → 禁删；无引用的空节点 → 可删。
+        add_wrong_question(&pool, student_id, _aid, child1, "compute", 0.0, None)
+            .await
+            .unwrap();
+        assert!(delete_knowledge_point(&pool, child1).await.is_err(), "有错题记录应禁删");
+        assert!(delete_knowledge_point(&pool, parent).await.is_err(), "有子节点应禁删");
+        let ok_del = delete_knowledge_point(&pool, other_parent).await.unwrap();
+        assert_eq!(ok_del, other_parent, "无引用节点可删");
+        assert!(
+            delete_knowledge_point(&pool, other_parent).await.is_err(),
+            "删除不存在的 id 应报错"
+        );
+    }
+
+    /// 班级热力图：矩阵维度对齐、格子值/错因计数/系统性薄弱标记正确、越权被挡。
+    #[tokio::test]
+    async fn test_class_heatmap_matrix_and_guards() {
+        let pool = temp_pool().await;
+        let (teacher, class_id, assignment_id, student_id, kps) =
+            seed_mistake_context(&pool).await;
+        let (_parent, child1, child2) = (kps[0], kps[1], kps[2]);
+
+        // child1：concept 错 3 次（触系统性薄弱）；child2：read 错 1 次
+        for _ in 0..3 {
+            add_wrong_question(&pool, student_id, assignment_id, child1, "concept", 0.0, None)
+                .await
+                .unwrap();
+        }
+        add_wrong_question(&pool, student_id, assignment_id, child2, "read", 0.0, None)
+            .await
+            .unwrap();
+
+        let hm = get_class_heatmap(&pool, teacher, class_id, "数学").await.unwrap();
+        assert_eq!(hm.subject, "数学");
+        // 只有被练过的 kp 占列：父节点没有掌握度行，不出现
+        assert_eq!(hm.kp_ids, vec![child1, child2], "列 = 有记录的 kp");
+        assert_eq!(hm.kp_names.len(), 2);
+        assert_eq!(hm.rows.len(), 1, "只有 seed 的一个学生");
+
+        let row = &hm.rows[0];
+        assert_eq!(row.student_id, student_id);
+        assert_eq!(row.cells.len(), 2, "格子数与 kp_ids 对齐");
+        let c1 = &row.cells[0];
+        let c2 = &row.cells[1];
+        assert!(c1.p_mastery.unwrap() < 0.2, "连错 3 次 concept，掌握度应低于先验");
+        assert_eq!(c1.attempts, 3);
+        let causes = c1.causes.as_ref().unwrap();
+        assert_eq!((causes.concept, causes.compute, causes.read, causes.careless), (3, 0, 0, 0));
+        assert!(c1.is_systemic, "concept 错 3 次且 p < 0.5 → 系统性薄弱");
+        assert!(!c2.is_systemic, "read 错 1 次不判系统性薄弱");
+        assert_eq!(c2.causes.as_ref().unwrap().read, 1);
+
+        // 越权闸：别的老师看这个班要被挡
+        let other = seed_teacher(&pool, "intruder2").await;
+        assert!(
+            get_class_heatmap(&pool, other, class_id, "数学")
+                .await
+                .is_err(),
+            "越权查热力图应被拒"
+        );
+    }
+
+    /// 三级树：建「章 → 节 → 考点」，DFS 序 + 树深正确；聚合自底向上
+    /// （中间节点 = 子考点加权，根 = 中间节点加权）；删除守卫逐层生效。
+    #[tokio::test]
+    async fn test_three_level_kp_tree() {
+        let pool = temp_pool().await;
+        let (_t, class_id, assignment_id, student_id, _kps) = seed_mistake_context(&pool).await;
+        let _ = class_id;
+
+        let chapter = create_knowledge_point(&pool, "数学", None, "三角形").await.unwrap();
+        let section = create_knowledge_point(&pool, "数学", Some(chapter), "全等三角形").await.unwrap();
+        let leaf1 = create_knowledge_point(&pool, "数学", Some(section), "SSS 判定").await.unwrap();
+        let leaf2 = create_knowledge_point(&pool, "数学", Some(section), "SAS 判定").await.unwrap();
+
+        // 列表 = DFS 序：章(0) → 节(1) → 叶(2) → 叶(2)
+        let list = list_knowledge_points(&pool, "数学").await.unwrap();
+        let find = |id: i32| list.iter().find(|v| v.id == id).unwrap();
+        assert_eq!(find(chapter).depth, 0);
+        assert_eq!(find(section).depth, 1);
+        assert_eq!(find(leaf1).depth, 2);
+        assert_eq!(find(leaf2).depth, 2);
+        let pos = |id: i32| list.iter().position(|v| v.id == id).unwrap();
+        assert!(pos(chapter) < pos(section) && pos(section) < pos(leaf1), "DFS 父前子后");
+
+        // 录错：leaf1 concept 错 2 次、leaf2 careless 错 1 次
+        add_wrong_question(&pool, student_id, assignment_id, leaf1, "concept", 0.0, None)
+            .await
+            .unwrap();
+        add_wrong_question(&pool, student_id, assignment_id, leaf1, "concept", 0.0, None)
+            .await
+            .unwrap();
+        add_wrong_question(&pool, student_id, assignment_id, leaf2, "careless", 0.0, None)
+            .await
+            .unwrap();
+
+        let views = get_student_mastery(&pool, student_id, "数学").await.unwrap();
+        let v = |id: i32| views.iter().find(|x| x.kp_id == id).unwrap();
+        let (vl1, vl2, vs, vc) = (v(leaf1), v(leaf2), v(section), v(chapter));
+
+        // 中间节点 = 两个叶考点按子树 attempts 加权（leaf1 权重 2、leaf2 权重 1）
+        // leaf1 concept 错 2 次 → 掌握度低于 leaf2 careless 错 1 次
+        assert!(vl1.p_mastery < vl2.p_mastery, "concept 两次比 careless 一次更低");
+        let expect_section =
+            (vl1.p_mastery * 2.0 + vl2.p_mastery * 1.0) / 3.0;
+        assert!(
+            (vs.p_mastery - expect_section).abs() < 1e-9,
+            "节 = 叶按 attempts 加权：{} vs {expect_section}",
+            vs.p_mastery
+        );
+        assert_eq!(vs.attempts, 3, "中间节点 attempts = 子树总和");
+        // 根 = 节的聚合值（单子节点 → 相等），attempts 沿树累加
+        assert!((vc.p_mastery - vs.p_mastery).abs() < 1e-9, "根 = 节");
+        assert_eq!(vc.attempts, 3);
+        assert_eq!(vc.depth, 0, "根树深 0");
+
+        // 删除守卫逐层生效：叶有记录禁删 → 节有子禁删 → 章有子禁删
+        assert!(delete_knowledge_point(&pool, leaf1).await.is_err(), "有错题记录应禁删");
+        assert!(delete_knowledge_point(&pool, section).await.is_err(), "有子节点应禁删");
+        assert!(delete_knowledge_point(&pool, chapter).await.is_err(), "有子节点应禁删");
+    }
+    /// 学期总评端到端：建班 → 录成绩（含期中/期末）→ 导出 PDF 字节。
+    ///
+    /// 覆盖本轮两个用户决策的落地路径：
+    /// 1. **"超过了 xx% 的同学"** —— 综合得分百分位必须随班级排名单调变化，
+    ///    且第一名拿 100%、最后一名拿 0%（旧算法第一名只得 97）；
+    /// 2. **"期中期末用分数"** —— 考试分数必须出现在报告里，且用归一化后的
+    ///    百分制分数（模考系数 0.85），不转等级。
+    #[tokio::test]
+    async fn test_export_pdf_percentile_and_exam_scores() {
+        let pool = temp_pool().await;
+        let t = seed_teacher(&pool, "t").await;
+        let class_id = add_class(&pool, t, "初三(2)班").await.unwrap();
+
+        // 造 3 名学生（走 xlsx 导入，calamine 读前两列）
+        let buf: Vec<u8> = {
+            let mut wb = rust_xlsxwriter::Workbook::new();
+            let ws = wb.add_worksheet();
+            ws.write_string(0, 0, "学号").unwrap();
+            ws.write_string(0, 1, "姓名").unwrap();
+            for (i, name) in ["甲", "乙", "丙"].iter().enumerate() {
+                let row = (i + 1) as u32;
+                ws.write_string(row, 0, format!("{:03}", i + 1)).unwrap();
+                ws.write_string(row, 1, *name).unwrap();
+            }
+            wb.save_to_buffer().unwrap()
+        };
+        import_students(&pool, class_id, &buf).await.unwrap();
+        let students = list_students(&pool, class_id).await.unwrap();
+        assert_eq!(students.len(), 3);
+        let nums: Vec<&str> = students.iter().map(|s| s.student_number.as_str()).collect();
+        assert_eq!(nums, vec!["001", "002", "003"], "list_students 应按学号升序");
+
+        // 三次作业：常规 + 期中(final) + 期末(final)。分数刻意拉开差距。
+        // 甲 90/88/86 → 最高；乙 80/78/76 → 中；丙 60/58/56 → 最低。
+        let a_regular = add_assignment(&pool, class_id, "2026-03-01", "平时练习", ExamType::Regular)
+            .await
+            .unwrap();
+        let a_mid = add_assignment(&pool, class_id, "2026-04-20", "期中考试", ExamType::Midterm)
+            .await
+            .unwrap();
+        let a_final = add_assignment(&pool, class_id, "2026-06-25", "期末考试", ExamType::Final)
+            .await
+            .unwrap();
+
+        // `scores[学生下标][作业下标]`：甲 90/88/86最高，乙 80/78/76 中，丙 60/58/56 最低。
+        // 列顺序对应 [&a_regular, &a_mid, &a_final]。
+        let scores = [[90.0, 88.0, 86.0], [80.0, 78.0, 76.0], [60.0, 58.0, 56.0]];
+        for (si, st) in students.iter().enumerate() {
+            for (ai, a) in [&a_regular, &a_mid, &a_final].iter().enumerate() {
+                upsert_submissions_bulk(
+                    &pool,
+                    class_id,
+                    vec![SubmissionDelta {
+                        student_id: st.id,
+                        assignment_id: a.id,
+                        field: "score".into(),
+                        value: Some(format!("{}", scores[si][ai])),
+                    }],
+                )
+                .await
+                .unwrap();
+            }
+        }
+
+        // 百分位：综合得分第一（甲）应 100%，最后（丙）应 0%
+        let (stats, exams) =
+            crate::db::worker::aggregate_semester_with_exams(&pool, class_id)
+                .await
+                .unwrap();
+        let dims = crate::report::compute_class_percentiles(&stats);
+        // 按姓名定位（不依赖数组下标）
+        let pct_of = |name: &str| -> f32 {
+            let idx = stats
+                .iter()
+                .position(|s| s.student_name == name)
+                .unwrap_or_else(|| panic!("统计里应有学生 {name}"));
+            dims[idx].0[0].overall_percentile
+        };
+        assert!(
+            (pct_of("甲") - 100.0).abs() < 0.01,
+            "综合分最高的甲应超过 100% 的同侪，实际 {}",
+            pct_of("甲")
+        );
+        assert!(
+            pct_of("丙").abs() < 0.01,
+            "综合分最低的丙不应超过任何同侪，实际 {}",
+            pct_of("丙")
+        );
+        assert!(
+            pct_of("甲") > pct_of("乙") && pct_of("乙") > pct_of("丙"),
+            "百分位必须随综合分单调：甲 {} / 乙 {} / 丙 {}",
+            pct_of("甲"),
+            pct_of("乙"),
+            pct_of("丙")
+        );
+
+        // 期中/期末分数：3 次考试聚合，且能按学生取到
+        assert_eq!(
+            exams.len(),
+            3,
+            "三次作业都是 is_exam 类型（Regular/Final/Final），应各自成为一次考试聚合"
+        );
+        // 按学号定位"甲"，避免依赖 students 的返回顺序
+        let jia = students
+            .iter()
+            .find(|s| s.student_number == "001")
+            .expect("应有 001 号学生（甲）");
+        let mid = exams
+            .iter()
+            .find(|e| e.date == "2026-04-20")
+            .expect("应含 4/20 那次期中考");
+        let sc = mid.scores.get(&jia.id).copied().expect("甲应有期中分数");
+        assert!(
+            (sc - 88.0).abs() < 0.01,
+            "期中考为 Final（系数 1.0），分数应原样保留 88，实际 {sc}"
+        );
+        // 常规作业那次也应有分数（Regular 系数 1.0）
+        let regular = exams.iter().find(|e| e.date == "2026-03-01").expect("应含平时练习");
+        assert!((regular.scores.get(&jia.id).copied().unwrap() - 90.0).abs() < 0.01);
+
+        // 导出 PDF：应产出非空且是 PDF 魔数开头
+        let bytes = export_pdf(&pool, class_id).await.unwrap();
+        assert!(bytes.len() > 1000, "PDF 应有实质内容，实际 {} 字节", bytes.len());
+        assert_eq!(&bytes[..5], b"%PDF-", "应以 %PDF- 开头");
+
+        // 空班级应报错而不是 panic
+        let empty = add_class(&pool, t, "空班").await.unwrap();
+        assert!(export_pdf(&pool, empty).await.is_err(), "空班级应返回错误");
     }
 }

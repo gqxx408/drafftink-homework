@@ -297,11 +297,25 @@ async fn handle_sync_batch(
         // 单机模式：数据本来就在本机库里，无需广播，直接进入重算。
         let Some(sync) = p2p else { continue };
 
+        // #83：广播载荷里的 assignment_id 升级为归一化键 `{date}|{title}`，
+        // 接收端拿它跟本机作业对账，同一份作业两端都录只算一次预警。
+        // 查不到 (date,title) 就原样发旧值（降级，不拦广播）。
+        let akey = match sqlx::query_as::<_, (String, String)>(
+            "SELECT date, title FROM assignments WHERE id = ?",
+        )
+        .bind(&item.assignment_id)
+        .fetch_optional(pool)
+        .await
+        {
+            Ok(Some((d, t))) => crate::p2p::sync::assignment_key(&d, &t),
+            _ => item.assignment_id.clone(),
+        };
+
         let result = match item.score {
             Some(score) => sync.publish_grade(
                 class_id,
                 &item.student_number,
-                &item.assignment_id,
+                &akey,
                 score,
                 // 本机成绩口径是百分制（A/B/C 也换算过），满分固定 100。
                 100.0,
@@ -310,7 +324,7 @@ async fn handle_sync_batch(
             None => sync.publish_missing(
                 class_id,
                 &item.student_number,
-                &item.assignment_id,
+                &akey,
                 item.exam_type,
             ),
         };
@@ -361,7 +375,8 @@ async fn refresh_class(
     class_id: i32,
     pool: &SqlitePool,
 ) {
-    match engine.evaluate_all(class_id).await {
+    // None = 本班各科都重算：这里是远端事件触发的重算，不知道是哪个学科的事件。
+    match engine.evaluate_all(class_id, None).await {
         Ok(list) => {
             if events
                 .send(HubEvent::WarningsUpdated { warnings: list })

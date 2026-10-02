@@ -19,6 +19,12 @@ indexmap = { version = "1", features = ["std"] }
 [dependencies]
 # Tauri v2 运行时（Windows 上自带 WebView2 运行时不额外打包 Chromium）。
 tauri = { version = "2", features = [] }
+# 原生「另存为」对话框：导出学期总评 PDF 时让用户自己挑保存位置，
+# 而不是写死到 data/reports/ 让用户自己去找。
+tauri-plugin-dialog = "2"
+# 打开导出好的 PDF / 所在文件夹：让"已导出：xxx.pdf"这行提示可点击直达，
+# 省掉"这文件到底在哪"的困惑。
+tauri-plugin-opener = "2"
 # 阶段 0 抽出的 UI 无关内核（所有只读查询的业务逻辑都在 facade 里，本壳是薄封装）。
 homework-core = { workspace = true }
 anyhow = { workspace = true }
@@ -31,3 +37,23 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
 sqlx = { version = "0.7", features = ["sqlite", "runtime-tokio", "chrono"] }
 # xlsx 名单以 base64 字符串从前端传入，命令内解码为字节（offline 缓存 0.22.1）。
 base64 = "0.22"
+# 成绩导出为可编辑 xlsx（与 dev 侧 smoke 造样本同一 crate）。
+rust_xlsxwriter = "0.79"
+# 导出文件名 / 备份快照名的本地时间戳。
+chrono = { version = "0.4", features = ["std", "clock"] }
+# ── P2P 同事同步（节点生命周期接进 Tauri，见 src/p2p_runtime.rs）──
+# hub-core：hub.db 的 SharedStore/SqliteStore（P2P 事件流水那本账）。
+# hub-p2p：libp2p 节点与信任闸门的类型（TrustedPeers 等）。
+hub-core = { workspace = true }
+hub-p2p = { workspace = true }
+
+# ── 集成测试（自 egui 桌面版 apps/desktop 迁入的内核路径 e2e）──
+# smoke.rs（11 步主链路冒烟）与 p2p_sync.rs（双节点 P2P 联调）打的都是
+# homework-core / hub-core / hub-p2p 的真实生产路径，与 GUI 无关。
+[dev-dependencies]
+anyhow = { workspace = true }
+tempfile = "3"
+# smoke.rs 现场生成「学号/姓名」xlsx 样本，免手工维护二进制 fixture。
+rust_xlsxwriter = "0.79"
+# smoke.rs 走真实注册/登录路径，直接验 bcrypt 哈希落库（不存明文）。
+bcrypt = "0.15"

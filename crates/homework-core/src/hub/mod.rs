@@ -42,6 +42,7 @@ pub use worker::{offline_sync_round, PeerCtx, spawn_hub_worker};
 /// | `Homework`  | `Homework`  | 回家作业，与常规同级（×1.0）——单独打折会让"常规↔回家"的类型切换被误报成下滑 |
 /// | `Quiz`      | `Quiz`      | 随堂测（×0.9，略低） |
 /// | `Mock`      | `Mock`      | 模考（×0.85，分数虚高打折最多） |
+/// | `Midterm`   | `Midterm`   | 期中考试（×1.0，与期末同级） |
 /// | `Final`     | `Final`     | 期末考试（×1.0） |
 /// | `Competition` | `Competition` | 竞赛（×1.2，超纲含金量最高） |
 ///
@@ -54,6 +55,7 @@ pub fn exam_type_to_work_type(et: ExamType) -> hub_core::warning_model::WorkType
         ExamType::Homework => WorkType::Homework,
         ExamType::Quiz => WorkType::Quiz,
         ExamType::Mock => WorkType::Mock,
+        ExamType::Midterm => WorkType::Midterm,
         ExamType::Final => WorkType::Final,
         ExamType::Competition => WorkType::Competition,
     }
@@ -101,5 +103,14 @@ mod tests {
             f(ExamType::Competition) > 1.0,
             "竞赛超纲，含金量应高于常规"
         );
+        // 期中考试（2026-10-02 新增）必须与期末同级，否则均分/趋势线里
+        // 期中和期末不能直接排在一起比较。
+        assert_eq!(
+            f(ExamType::Midterm),
+            f(ExamType::Final),
+            "期中和期末的难度系数必须一致"
+        );
+        assert_eq!(f(ExamType::Midterm), 1.0);
+        assert!(exam_type_to_work_type(ExamType::Midterm).is_exam());
     }
 }

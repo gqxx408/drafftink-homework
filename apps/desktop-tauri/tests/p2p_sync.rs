@@ -20,9 +20,9 @@ use hub_core::store::SharedStore;
 use hub_p2p::{EventPayload, SignedEvent};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 
-use hw_tracker::db::models::ExamType;
-use hw_tracker::hub::local_engine::{LocalWarningEngine, RuleThresholds};
-use hw_tracker::p2p::{P2pNode, P2pSync, TeacherIdentity, load_class_keys, parse_wire_student_id};
+use homework_core::db::models::ExamType;
+use homework_core::hub::local_engine::{LocalWarningEngine, RuleThresholds};
+use homework_core::p2p::{P2pNode, P2pSync, TeacherIdentity, load_class_keys, parse_wire_student_id};
 
 /// 一个"老师电脑"：hw.db + hub.db + 身份 + 节点 + 同步运行时。
 struct Peer {
@@ -139,10 +139,10 @@ async fn seed_class(pool: &SqlitePool, class_uid: &str, numbers: &[&str]) -> i32
 
 impl Peer {
     fn engine(&self) -> LocalWarningEngine {
+        // 学科不再由引擎持有（#82）：预警按作业里的学科逐科算。
         LocalWarningEngine::new(
             self.hw.clone(),
             RuleThresholds::default(),
-            hub_core::Subject::Math,
             self.sync.peer_id().to_string(),
         )
     }
@@ -268,7 +268,7 @@ async fn test_a_grades_b_sees_warning_idempotent_and_class_isolated() {
     b.grade(a2, b_drop, "50").await;
 
     // ── 验收 4：离线自治。断网时 13 号的预警照样出得来 ──
-    let local_only = b.engine().evaluate_all(b_class).await.expect("本机算预警");
+    let local_only = b.engine().evaluate_all(b_class, None).await.expect("本机算预警");
     assert!(
         local_only
             .iter()
@@ -295,7 +295,7 @@ async fn test_a_grades_b_sees_warning_idempotent_and_class_isolated() {
     assert_eq!(affected, Some(b_class), "事件应落在 B 的五(3)");
 
     // ── 验收 1：B 重算 → 12 号出现预警（界面上的圆点就是这么变色的）──
-    let after = b.engine().evaluate_all(b_class).await.expect("重算");
+    let after = b.engine().evaluate_all(b_class, None).await.expect("重算");
     let ids: Vec<&String> = after.iter().map(|w| &w.warning_id).collect();
     assert!(
         after
@@ -328,7 +328,7 @@ async fn test_a_grades_b_sees_warning_idempotent_and_class_isolated() {
         .await
         .expect("count");
     assert_eq!(rows, 1, "同一 event_id 只能有一条投影");
-    let again = b.engine().evaluate_all(b_class).await.expect("再算");
+    let again = b.engine().evaluate_all(b_class, None).await.expect("再算");
     assert_eq!(
         again
             .iter()
@@ -383,7 +383,7 @@ async fn test_a_grades_b_sees_warning_idempotent_and_class_isolated() {
     assert_eq!(foreign_rows, 0, "别人的班不允许在 B 的账上留痕");
 
     // ── 断网不动摇：13 号的预警仍在 ──
-    let still = b.engine().evaluate_all(b_class).await.expect("最后再算一次");
+    let still = b.engine().evaluate_all(b_class, None).await.expect("最后再算一次");
     assert!(
         still
             .iter()

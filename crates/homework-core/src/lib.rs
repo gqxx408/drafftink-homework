@@ -20,6 +20,7 @@
 //! - `commands`：UI 无关、可测试的对外 API（`DbCommand`/`HubCommand` 通道类型 +
 //!   供 Tauri 薄封装直接调用的函数式 facade）。
 
+pub mod backup;
 pub mod commands;
 pub mod config;
 pub mod db;
@@ -27,3 +28,4 @@ pub mod hub;
 pub mod mistake;
 pub mod p2p;
 pub mod report;
+pub mod subject;

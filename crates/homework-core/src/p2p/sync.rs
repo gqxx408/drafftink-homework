@@ -112,6 +112,15 @@ pub fn parse_hub_student_id(id: &str) -> Option<(i32, String)> {
     Some((class_id, number.to_string()))
 }
 
+/// **跨机器作业归一化键**：`{date}|{title}`（#83）。
+///
+/// 同一份作业（同日期同标题）在任何一台电脑上算出的键都相同，随 Grade/Missing
+/// 事件的 `assignment_id` 字段广播（字段复用，wire 零改动）；接收端预警引擎拿它
+/// 跟本机作业对账，同一份作业两端都录只算一次。
+pub fn assignment_key(date: &str, title: &str) -> String {
+    format!("{}|{}", date.trim(), title.trim())
+}
+
 /// **跨机器学号复合键**：`hw-{班级同步键}-{学号}`。
 ///
 /// 班级同步键取归一化后的 `class_uid`/班级名，两台电脑上对同一个班得到同一个键。
@@ -336,6 +345,9 @@ impl P2pSync {
     }
 
     /// 发布一条成绩（只发到本班 topic；同时导出离线事件包兜底）。
+    ///
+    /// `assignment_id` 参数传**归一化键** `{date}|{title}`（见 [`assignment_key`]），
+    /// 接收端靠它跟本机作业对账去重（#83）；字段名保持 `assignment_id` 是 wire 兼容。
     pub fn publish_grade(
         &self,
         class_id: i32,
@@ -362,7 +374,7 @@ impl P2pSync {
         self.publish_dual_channel(&key, payload)
     }
 
-    /// 发布一条缺交（只发到本班 topic）。
+    /// 发布一条缺交（只发到本班 topic）。`assignment_id` 传归一化键，同上。
     pub fn publish_missing(
         &self,
         class_id: i32,
@@ -717,7 +729,8 @@ pub async fn run_p2p_sync(
 
     while let Some(ev) = rx.recv().await {
         match sync.apply_incoming(&ev).await {
-            Ok(Some(class_id)) => match engine.evaluate_all(class_id).await {
+            // None = 本班各科都重算：远端事件只告诉我们班级，不保证学科。
+            Ok(Some(class_id)) => match engine.evaluate_all(class_id, None).await {
                 Ok(list) => {
                     if events
                         .send(HubEvent::WarningsUpdated { warnings: list })

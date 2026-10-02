@@ -12,15 +12,19 @@
 //! - 涉及具体班级的写入（新建作业 / 导入名单 / 删班）落库前先 `assert_class_owner`，
 //!   越权（班级不属于当前账号）直接挡下，保证多教师数据隔离。
 
-use base64::Engine;
+use std::str::FromStr;
+
 use homework_core::commands::facade;
+use homework_core::commands::{HubCommand, HubSyncItem};
 use homework_core::db::models::{ExamType, User, WrongQuestion};
-use homework_core::mistake::{KpMasteryView, RedoResult, ReviewItem};
+use homework_core::mistake::{ClassHeatmap, KpMasteryView, RedoResult, ReviewItem};
 use serde::Serialize;
 use sqlx::SqlitePool;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::Manager;
 use tauri::State;
+
+mod p2p_runtime;
 
 /// 跨进程单例：持有 homework-core 的连接池 + 当前登录教师（内存会话态，进程级）。
 struct AppState {
@@ -28,6 +32,11 @@ struct AppState {
     /// 登录后写入；未登录为 `None`。`Mutex` 仅为在命令间共享可变会话，
     /// 锁定仅在同步代码里短暂读取/克隆，**绝不**跨 `.await` 持有。
     current_user: Mutex<Option<LoggedInUser>>,
+    /// hw.db 所在目录（`./data`），供导出/备份等「写文件」命令定位。
+    data_dir: std::path::PathBuf,
+    /// P2P 节点生命周期（登录后启动；未就绪时单机模式照常可用）。
+    /// 用 `Arc` 是因为启动 P2P 的后台任务要回写这个槽位，而 `State` 只能借用。
+    p2p: Arc<Mutex<p2p_runtime::P2pSlot>>,
 }
 
 /// 登录会话里保存的精简教师信息（不缓存 `password_hash`，避免泄漏）。
@@ -164,8 +173,10 @@ async fn login(
     *state.current_user.lock().unwrap() = Some(LoggedInUser {
         id: user.id,
         username: user.username,
-        display_name: user.display_name,
+        display_name: user.display_name.clone(),
     });
+    // 登录之后才启动 P2P：节点要向同事自报姓名（见 p2p_runtime 模块头）。
+    start_p2p(&state, &user.display_name);
     Ok(dto)
 }
 
@@ -183,8 +194,9 @@ async fn register(
     *state.current_user.lock().unwrap() = Some(LoggedInUser {
         id: user.id,
         username: user.username,
-        display_name: user.display_name,
+        display_name: user.display_name.clone(),
     });
+    start_p2p(&state, &user.display_name);
     Ok(dto)
 }
 
@@ -295,12 +307,14 @@ async fn get_submissions(
 async fn get_warnings(
     state: State<'_, AppState>,
     class_id: i32,
+    subject: Option<String>,
 ) -> Result<Vec<WarningDto>, String> {
     let teacher_id = current_teacher_id(&state)?;
     facade::assert_class_owner(&state.pool, teacher_id, class_id)
         .await
         .map_err(|e| e.to_string())?;
-    let warnings = facade::get_warnings(&state.pool, class_id)
+    // subject = None 时本班各科都算；传学科名只算那一科（#82 学科参数化）。
+    let warnings = facade::get_warnings(&state.pool, class_id, subject)
         .await
         .map_err(|e| e.to_string())?;
     Ok(warnings
@@ -336,9 +350,19 @@ async fn save_submissions_bulk(
             value: d.value,
         })
         .collect();
+    // 先按 (作业, 学生) 去重：老师一次可能拖动选区批量改，同一格会送来好几条 delta。
+    let mut pairs: Vec<(i32, i32)> = deltas
+        .iter()
+        .map(|d| (d.assignment_id, d.student_id))
+        .collect();
+    pairs.sort_unstable();
+    pairs.dedup();
     facade::upsert_submissions_bulk(&state.pool, class_id, deltas)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    // 落库成功后才广播：顺序反了会把「还没存进去的分数」发给同事。
+    broadcast_grades(&state, &pairs).await;
+    Ok(())
 }
 
 // ───────────────────────────── 写入命令（teacher_id 来自会话态，带越权闸） ─────────────────────────────
@@ -371,23 +395,47 @@ async fn create_assignment(
     Ok(a.id)
 }
 
+/// 导入学生名单：弹原生「打开文件」对话框让老师选 xlsx，直接读盘解析。
+///
+/// 为什么不再走 `<input type="file">` + base64（2026-10-02 统一改造）：
+/// 浏览器原生控件弹的是**网页风格**的文件选择器，样式、筛选、多选都和 Tauri 的
+/// 原生对话框不一样，同一屏里"一个原生框、一个网页框"割裂得很明显。现在导入/导出
+/// Excel/导出 PDF 三条路径统一成同一套原生对话框语义：
+/// - **取消 = 返回 `None`**，不碰磁盘、不落半成品（前端据此显示"已取消导入"）；
+/// - 归属校验放在弹框**之前**：不是自己的班，压根不该去翻老师磁盘上的名单；
+/// - xlsx 是打包压缩的二进制，走 base64 经 IPC 传只是一倍体积的浪费，
+///   直接 `fs::read` 读本地路径更省也更少一层编码出错的机会。
 #[tauri::command(rename_all = "camelCase")]
-async fn import_students(
+async fn import_students_file(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     class_id: i32,
-    xlsx_base64: String,
-) -> Result<XlsxImportReportDto, String> {
+) -> Result<Option<XlsxImportReportDto>, String> {
     let teacher_id = current_teacher_id(&state)?;
     facade::assert_class_owner(&state.pool, teacher_id, class_id)
         .await
         .map_err(|e| e.to_string())?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(&xlsx_base64)
-        .map_err(|e| format!("base64 解码失败：{e}"))?;
+
+    let picked = tauri_plugin_dialog::DialogExt::dialog(&app)
+        .file()
+        .add_filter("Excel 名单", &["xlsx", "xls"])
+        // 注意：这里必须是 blocking_pick_file —— 插件 2.x 里"打开文件"的入口叫
+        // pick_file，save_file 是一对；写成 blocking_open_file 会直接编译不过。
+        .blocking_pick_file();
+
+    let Some(handle) = picked else {
+        return Ok(None); // 老师点了取消：什么都不做
+    };
+    let path = handle
+        .into_path()
+        .map_err(|e| format!("无法解析所选文件：{e}"))?;
+    let bytes =
+        std::fs::read(&path).map_err(|e| format!("读取名单失败（{}）：{e}", path.display()))?;
+
     let report = facade::import_students(&state.pool, class_id, &bytes)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(XlsxImportReportDto {
+    Ok(Some(XlsxImportReportDto {
         added: report.added,
         updated: report.updated,
         failed: report.failed,
@@ -396,7 +444,7 @@ async fn import_students(
             .into_iter()
             .map(|(student_number, name)| FailedRowDto { student_number, name })
             .collect(),
-    })
+    }))
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -426,6 +474,10 @@ struct WrongQuestionDto {
     error_cause: String,
     score_lost: f64,
 }
+
+/// 知识点（管理页与补标下拉共用；`parentId = null` 表示章节根）。
+/// 直接复用 homework-core 的 `KnowledgePointView`（DFS 序 + 树深，已 derive Serialize）。
+use homework_core::db::models::KnowledgePointView;
 
 fn to_wrong_question_dto(w: WrongQuestion) -> WrongQuestionDto {
     WrongQuestionDto {
@@ -504,7 +556,567 @@ async fn record_redo(
         .map_err(|e| e.to_string())
 }
 
+// ───────────────────────────── 知识点管理（查/建/删） ─────────────────────────────
+// 知识点是全局共享的科目树（无班级/教师维度），所以只做登录闸，不做班级归属闸。
+
+/// 某科目全部知识点（DFS 序 + 树深）。未登录拒绝。
+#[tauri::command(rename_all = "camelCase")]
+async fn list_knowledge_points(
+    state: State<'_, AppState>,
+    subject: String,
+) -> Result<Vec<KnowledgePointView>, String> {
+    current_teacher_id(&state)?;
+    facade::list_knowledge_points(&state.pool, &subject)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 新建知识点（可挂父级，父子必须同科目），返回新 id。
+#[tauri::command(rename_all = "camelCase")]
+async fn create_knowledge_point(
+    state: State<'_, AppState>,
+    subject: String,
+    parent_id: Option<i32>,
+    name: String,
+) -> Result<i32, String> {
+    current_teacher_id(&state)?;
+    facade::create_knowledge_point(&state.pool, &subject, parent_id, &name)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 删除知识点（有练习记录或子节点时拒绝——外键 CASCADE 会连带丢学生历史），返回被删 id。
+#[tauri::command(rename_all = "camelCase")]
+async fn delete_knowledge_point(
+    state: State<'_, AppState>,
+    kp_id: i32,
+) -> Result<i32, String> {
+    current_teacher_id(&state)?;
+    facade::delete_knowledge_point(&state.pool, kp_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 班级热力图（doc 3.4 教学盲区检测）：行=学生、列=知识点，格子=掌握度+错因分布+系统性薄弱。
+#[tauri::command(rename_all = "camelCase")]
+async fn get_class_heatmap(
+    state: State<'_, AppState>,
+    class_id: i32,
+    subject: String,
+) -> Result<ClassHeatmap, String> {
+    let teacher_id = current_teacher_id(&state)?;
+    facade::get_class_heatmap(&state.pool, teacher_id, class_id, &subject)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 文件名里的班级名清掉 Windows 非法字符（`/\:*?"<>|`），换成下划线。
+///
+/// 为什么必须做：默认文件名里带了班级名，而老师常把班级叫「高三(1)班/理科A班」，
+/// 斜杠和括号在 SaveFile 对话框里会被原生层直接拒绝，弹个错误框比什么都糟糕。
+/// 导出 PDF / Excel 两条路都用这一个函数，保证行为一致。
+fn sanitize_file_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// 构造默认文件名（时间戳保证同一天多次导出不互相覆盖）。
+fn default_file_name(prefix: &str, class_name: &str, ext: &str) -> String {
+    format!(
+        "{prefix}-{}-{}.{ext}",
+        sanitize_file_name(class_name),
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    )
+}
+
+/// 导出某班成绩为可编辑 xlsx：行=学生（学号/姓名），列=每次作业；
+/// 分数照抄，未交/请假等无分格子写状态原文。
+///
+/// 与 [`export_semester_pdf`] 同构：先渲染出字节，**再弹原生「另存为」**让老师自选位置，
+/// 取消时返回 `None`（不落盘、不留下半成品）。返回保存后的完整路径。
+#[tauri::command(rename_all = "camelCase")]
+async fn export_grades_xlsx(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    class_id: i32,
+) -> Result<Option<String>, String> {
+    use rust_xlsxwriter::Workbook;
+    use std::collections::HashMap;
+
+    let teacher_id = current_teacher_id(&state)?;
+    facade::assert_class_owner(&state.pool, teacher_id, class_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let students = facade::list_students(&state.pool, class_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let assignments = facade::list_assignments(&state.pool, class_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let subs = facade::get_submissions(&state.pool, class_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let sub_map: HashMap<(i32, i32), &homework_core::db::models::Submission> = subs
+        .iter()
+        .map(|s| ((s.student_id, s.assignment_id), s))
+        .collect();
+    let class_name = facade::list_classes(&state.pool, teacher_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|c| c.id == class_id)
+        .map(|c| c.name)
+        .unwrap_or_else(|| format!("班级{class_id}"));
+
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    sheet.write(0, 0, "学号").map_err(|e| e.to_string())?;
+    sheet.write(0, 1, "姓名").map_err(|e| e.to_string())?;
+    for (ci, a) in assignments.iter().enumerate() {
+        sheet
+            .write(0, (ci + 2) as u16, format!("{} {}", a.date, a.title))
+            .map_err(|e| e.to_string())?;
+    }
+    for (ri, st) in students.iter().enumerate() {
+        let r = (ri + 1) as u32;
+        sheet
+            .write(r, 0, st.student_number.as_str())
+            .map_err(|e| e.to_string())?;
+        sheet.write(r, 1, st.name.as_str()).map_err(|e| e.to_string())?;
+        for (ci, a) in assignments.iter().enumerate() {
+            let Some(sub) = sub_map.get(&(st.id, a.id)) else {
+                continue;
+            };
+            let col = (ci + 2) as u16;
+            match sub.score.as_deref() {
+                Some(s) if !s.trim().is_empty() => {
+                    sheet.write(r, col, s).map_err(|e| e.to_string())?;
+                }
+                // 无分格子写状态原文（未交/请假…），不发明缩写——缺交判定本就该结构化
+                _ if sub.status != "已交" => {
+                    sheet.write(r, col, sub.status.as_str()).map_err(|e| e.to_string())?;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 先渲染成字节再问路径：让老师在等待渲染期间就能选好位置，
+    // 也避免"选了路径才发现这个班没成绩"留下一个空文件。
+    let bytes = book
+        .save_to_buffer()
+        .map_err(|e| format!("生成 Excel 失败：{e}"))?;
+
+    let default_name = default_file_name("成绩", &class_name, "xlsx");
+    let default_dir = state.data_dir.join("exports");
+    let _ = std::fs::create_dir_all(&default_dir);
+
+    let picked = tauri_plugin_dialog::DialogExt::dialog(&app)
+        .file()
+        .set_file_name(&default_name)
+        .set_directory(&default_dir)
+        .add_filter("Excel 文件", &["xlsx"])
+        .blocking_save_file();
+
+    let Some(target) = picked else {
+        return Ok(None);
+    };
+    let path = target
+        .into_path()
+        .map_err(|e| format!("无法解析所选路径：{e}"))?;
+    std::fs::write(&path, bytes).map_err(|e| format!("保存失败：{e}"))?;
+    Ok(Some(path.to_string_lossy().to_string()))
+}
+
+/// 导出某班学期总评 PDF（整班一份多页，每生一页），**弹原生「另存为」让用户选位置**。
+///
+/// 与 [`export_grades_xlsx`] 同构：先 `assert_class_owner` 做归属校验，再调内核
+/// `facade::export_pdf` 拿字节，最后写到老师选的目录并把绝对路径返回给前端；
+/// 取消时返回 `None`（不落盘、不留下半成品）。
+///
+/// 报告内容要点（2026-10-02 实现）：
+/// - 顶部总结论给出**六维加权综合得分**与"超过了班内 xx% 的同学"（百分位口径）；
+/// - 期中/期末/模考以**分数**呈现（不转等级），并并排给班均；
+/// - 逐维度表列出个人/班均/超越百分位，便于家长看清差距在哪个维度。
+#[tauri::command(rename_all = "camelCase")]
+async fn export_semester_pdf(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    class_id: i32,
+) -> Result<Option<String>, String> {
+    let teacher_id = current_teacher_id(&state)?;
+    facade::assert_class_owner(&state.pool, teacher_id, class_id)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let class_name = facade::list_classes(&state.pool, teacher_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|c| c.id == class_id)
+        .map(|c| c.name)
+        .unwrap_or_else(|| format!("班级{class_id}"));
+
+    // 内核负责数据准备 + 排版渲染（含中文字体解析），失败时错误信息已带原因。
+    // 注意：**先渲染再问路径**——让用户在等待渲染期间就能在对话框里选好位置，
+    // 也避免用户选了路径后发现根本导不出（无成绩/无学生）却留下空文件。
+    let bytes = facade::export_pdf(&state.pool, class_id)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // 默认文件名：`学期总评-{班级}-{时间戳}.pdf`（非法字符已由 helper 清掉）。
+    let default_name = default_file_name("学期总评", &class_name, "pdf");
+
+    // 默认目录：`data/reports/`（相对 data_dir，即程序目录下的 data/）。
+    let default_dir = state.data_dir.join("reports");
+    let _ = std::fs::create_dir_all(&default_dir);
+
+    // 弹原生「另存为」对话框，让老师自己决定存到哪（桌面、U盘、微信文件夹…）。
+    // 取消时返回 None —— 不做任何落盘，不留下半成品。
+    let picked = tauri_plugin_dialog::DialogExt::dialog(&app)
+        .file()
+        .set_file_name(&default_name)
+        .set_directory(&default_dir)
+        .add_filter("PDF 文件", &["pdf"])
+        .blocking_save_file();
+
+    let Some(target) = picked else {
+        return Ok(None);
+    };
+
+    let path = target
+        .into_path()
+        .map_err(|e| format!("无法解析所选路径：{e}"))?;
+
+    // 兜底：若用户选了只读位置/磁盘满，这里报错而不是静默失败。
+    std::fs::write(&path, bytes).map_err(|e| format!("保存失败：{e}"))?;
+    Ok(Some(path.to_string_lossy().to_string()))
+}
+
+/// 在资源管理器里打开导出好的文件（或其所在文件夹）。
+///
+/// 为什么需要：`export_semester_pdf` 返回的是一串路径字符串，老师看到
+/// 「已导出：D:\...\学期总评-XXX班-20261002.pdf」时仍需自己去找文件。
+/// 加这个命令让提示行可点击，一键直达。
+#[tauri::command(rename_all = "camelCase")]
+fn reveal_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
+        return Err(format!("文件不存在：{path}"));
+    }
+    // 用 explorer 打开所在目录并选中该文件——比直接打开 PDF 更稳妥：
+    // 即使文件正被别的程序占用，目录也总能打开，老师能看到文件并存手动双击。
+    tauri_plugin_opener::OpenerExt::opener(&app)
+        .reveal_item_in_dir(p)
+        .map_err(|e| e.to_string())
+}
+
+/// 订正追踪：某班每次作业的订正进度（待订正/已订正/二次订正计数，按日期倒序）。
+#[tauri::command(rename_all = "camelCase")]
+async fn get_correction_summary(
+    state: State<'_, AppState>,
+    class_id: i32,
+) -> Result<Vec<homework_core::db::models::CorrectionRow>, String> {
+    let teacher_id = current_teacher_id(&state)?;
+    facade::correction_summary(&state.pool, teacher_id, class_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 确认一条本机预警（Open → Acknowledged）。返回是否真的翻了状态。
+#[tauri::command(rename_all = "camelCase")]
+async fn ack_warning(
+    state: State<'_, AppState>,
+    warning_id: String,
+) -> Result<bool, String> {
+    let teacher_id = current_teacher_id(&state)?;
+    facade::ack_warning(&state.pool, teacher_id, &warning_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// ───────────────────────────── P2P（同事同步） ─────────────────────────────
+
+/// P2P 状态（状态栏数据源）。**未登录也能查**——界面要显示「未登录 / 未启动」。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct P2pStatusDto {
+    /// `off`（未启动）/ `starting`（装配中）/ `on`（就绪）/ `error`（降级为单机）。
+    state: String,
+    peer_id: String,
+    display_name: String,
+    subject: String,
+    started_at: String,
+    /// 本机监听的 libp2p 地址（同事拨号用的就是这个）。
+    listen_addrs: Vec<String>,
+    /// 同步通道是否可用（None = 还没上报）。
+    connection: Option<bool>,
+    connected: usize,
+    peer_names: Vec<String>,
+    /// 待确认（TOFU）同事：昵称 + PeerId 前 8 位。
+    pending: Vec<String>,
+    trusted: Vec<p2p_runtime::PeerDto>,
+    /// 通道 B 共享目录（None = 未开启）。
+    sync_folder: Option<String>,
+    last_file_sync: Option<(String, usize, u64)>,
+    last_error: Option<String>,
+    /// 装配失败时的原因（`state = "error"` 才有）。
+    boot_error: Option<String>,
+}
+
+/// 克隆一份运行时句柄（`Arc` 克隆后立刻放锁，绝不跨 `.await` 持锁）。
+fn p2p_runtime_of(state: &AppState) -> Option<Arc<p2p_runtime::P2pRuntime>> {
+    let guard = match state.p2p.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    match &*guard {
+        p2p_runtime::P2pSlot::On { rt, .. } => Some(Arc::clone(rt)),
+        _ => None,
+    }
+}
+
+/// 装配失败的原因（`None` = 没失败过）。
+fn p2p_boot_error(state: &AppState) -> Option<String> {
+    let guard = match state.p2p.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    match &*guard {
+        p2p_runtime::P2pSlot::Failed(msg) => Some(msg.clone()),
+        _ => None,
+    }
+}
+
+/// P2P 状态快照。
+#[tauri::command(rename_all = "camelCase")]
+async fn p2p_status(state: State<'_, AppState>) -> Result<P2pStatusDto, String> {
+    let mut dto = P2pStatusDto {
+        state: "off".to_string(),
+        peer_id: String::new(),
+        display_name: String::new(),
+        subject: String::new(),
+        started_at: String::new(),
+        listen_addrs: Vec::new(),
+        connection: None,
+        connected: 0,
+        peer_names: Vec::new(),
+        pending: Vec::new(),
+        trusted: Vec::new(),
+        sync_folder: None,
+        last_file_sync: None,
+        last_error: None,
+        boot_error: None,
+    };
+    if let Some(msg) = p2p_boot_error(&state) {
+        dto.state = "error".to_string();
+        dto.boot_error = Some(msg);
+        return Ok(dto);
+    }
+    let Some(rt) = p2p_runtime_of(&state) else { return Ok(dto) };
+    dto.state = "on".to_string();
+    dto.peer_id = rt.peer_id.clone();
+    dto.display_name = rt.display_name.clone();
+    dto.subject = rt.subject.clone();
+    dto.started_at = rt.started_at.clone();
+    dto.sync_folder = rt.sync.sync_folder();
+    dto.trusted = rt.peers.trusted().into_iter().map(Into::into).collect();
+    let cache = rt
+        .status
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|p| p.into_inner().clone());
+    dto.connection = cache.connection;
+    dto.connected = cache.connected;
+    dto.peer_names = cache.peer_names;
+    dto.pending = cache.pending;
+    dto.last_file_sync = cache.last_file_sync;
+    dto.last_error = cache.last_error;
+    dto.listen_addrs = rt.node.my_addrs();
+    Ok(dto)
+}
+
+/// 取 UI → worker 的命令通道（P2P 未就绪时给一句人话，而不是静默丢弃）。
+async fn p2p_cmd_tx(state: &AppState) -> Result<tokio::sync::mpsc::Sender<HubCommand>, String> {
+    let tx = {
+        let guard = match state.p2p.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        match &*guard {
+            p2p_runtime::P2pSlot::On { tx, .. } => Some(tx.clone()),
+            p2p_runtime::P2pSlot::Starting => None,
+            p2p_runtime::P2pSlot::Failed(msg) => {
+                return Err(format!("P2P 未启动（{msg}），本机处于单机模式"));
+            }
+            p2p_runtime::P2pSlot::Off => None,
+        }
+    };
+    tx.ok_or_else(|| "P2P 还在启动，请稍后再试（不影响本机使用）".to_string())
+}
+
+/// 信任一位待确认同事（TOFU）：写 peers.json + 立刻拨号开始同步。
+#[tauri::command(rename_all = "camelCase")]
+async fn p2p_trust_peer(state: State<'_, AppState>, node_id: String) -> Result<(), String> {
+    let tx = p2p_cmd_tx(&state).await?;
+    tx.send(HubCommand::TrustPeer { node_id })
+        .await
+        .map_err(|e| format!("同步后台不在线：{e}"))
+}
+
+/// 忽略一位待确认同事（下次见到还会再问）。
+#[tauri::command(rename_all = "camelCase")]
+async fn p2p_dismiss_peer(state: State<'_, AppState>, node_id: String) -> Result<(), String> {
+    let tx = p2p_cmd_tx(&state).await?;
+    tx.send(HubCommand::DismissPeer { node_id })
+        .await
+        .map_err(|e| format!("同步后台不在线：{e}"))
+}
+
+/// 手动触发一轮网段扫描（状态栏「🔄 刷新同事」）。
+#[tauri::command(rename_all = "camelCase")]
+async fn p2p_rescan(state: State<'_, AppState>) -> Result<(), String> {
+    let tx = p2p_cmd_tx(&state).await?;
+    tx.send(HubCommand::RescanPeers)
+        .await
+        .map_err(|e| format!("同步后台不在线：{e}"))
+}
+
+/// 立即跑一轮离线事件包导入（通道 B；未配置共享目录时是空转）。
+#[tauri::command(rename_all = "camelCase")]
+async fn p2p_sync_now(state: State<'_, AppState>) -> Result<(), String> {
+    let tx = p2p_cmd_tx(&state).await?;
+    tx.send(HubCommand::FileSyncNow)
+        .await
+        .map_err(|e| format!("同步后台不在线：{e}"))
+}
+
+/// 手动添加同事：对 `addr`（形如 `192.168.1.105:4001`）握手，成功即信任并拨号。
+/// 老师亲手填地址 = 明确表达信任，所以不进待确认名单。
+#[tauri::command(rename_all = "camelCase")]
+async fn p2p_add_peer(state: State<'_, AppState>, addr: String) -> Result<(), String> {
+    let tx = p2p_cmd_tx(&state).await?;
+    tx.send(HubCommand::AddPeerManual { addr })
+        .await
+        .map_err(|e| format!("同步后台不在线：{e}"))
+}
+
+/// 设置共享交换目录（通道 B）。空串 = 关闭文件同步。
+#[tauri::command(rename_all = "camelCase")]
+async fn p2p_set_sync_folder(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let tx = p2p_cmd_tx(&state).await?;
+    tx.send(HubCommand::SetSyncFolder { path })
+        .await
+        .map_err(|e| format!("同步后台不在线：{e}"))
+}
+
 // ───────────────────────────── 启动 ─────────────────────────────
+
+/// 登录后拉起 P2P 全套（身份 → hub.db → 节点 → 信任闸门 → 发现层 → 两条后台循环）。
+///
+/// 真正的装配与状态机在 [p2p_runtime::ensure_started]（可单测）；这里只做转发。
+fn start_p2p(state: &State<'_, AppState>, display_name: &str) {
+    p2p_runtime::ensure_started(
+        &state.p2p,
+        state.pool.clone(),
+        state.data_dir.clone(),
+        display_name.to_string(),
+    );
+}
+
+/// 把刚改过的成绩广播给同事（P2P 未就绪时静默跳过——本机数据已落库，
+/// 同步是可选项，绝不能因为它没启动就让老师存不进去）。
+///
+/// 只广播「成绩/缺交」两类：订正状态、等第是本机教学细节，同事不需要。
+async fn broadcast_grades(state: &State<'_, AppState>, pairs: &[(i32, i32)]) {
+    if pairs.is_empty() {
+        return;
+    }
+    let tx = {
+        let guard = match state.p2p.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        match &*guard {
+            p2p_runtime::P2pSlot::On { tx, .. } => Some(tx.clone()),
+            _ => None,
+        }
+    };
+    let Some(tx) = tx else { return };
+
+    let mut items: Vec<HubSyncItem> = Vec::with_capacity(pairs.len());
+    for (assignment_id, student_id) in pairs {
+        // 读**落库后**的那一行：前端可能只改了「订正」而没碰分数，
+        // 成绩没变就不该重发事件。
+        let row = sqlx::query(
+            "SELECT s.student_number, a.exam_type, sub.score, sub.status
+             FROM submissions sub
+             JOIN students s ON s.id = sub.student_id
+             JOIN assignments a ON a.id = sub.assignment_id
+             WHERE sub.assignment_id = ? AND sub.student_id = ?",
+        )
+        .bind(assignment_id)
+        .bind(student_id)
+        .fetch_optional(&state.pool)
+        .await;
+        let Ok(Some(row)) = row else { continue };
+        use sqlx::Row;
+        let status: String = row.get("status");
+        let score_text: Option<String> = row.get("score");
+        items.push(HubSyncItem {
+            student_number: row.get("student_number"),
+            assignment_id: assignment_id.to_string(),
+            exam_type: parse_exam_type(row.get::<String, _>("exam_type").as_str()),
+            // 未交/无分 → 缺交事件；A/B/C 等第文本这里传 None（不当成 0 分发出去）。
+            score: if status == "未交" {
+                None
+            } else {
+                score_text.as_deref().and_then(|s| s.trim().parse::<f32>().ok())
+            },
+        });
+    }
+    if items.is_empty() {
+        return;
+    }
+    // 通道满了就丢掉这一批：广播失败不该阻塞界面（worker 下个心跳会再报健康状态）。
+    if let Err(e) = tx.send(HubCommand::SyncBatch { items }).await {
+        println!("⚠️ 成绩广播未送出（{e}）：本机数据已保存，同事稍后靠重传补齐");
+    }
+}
+
+/// 落库字符串 → `ExamType`（认不出一律 `Regular`，与内核 `parse_work_type` 同款兜底）。
+fn parse_exam_type(s: &str) -> ExamType {
+    ExamType::from_str(s).unwrap_or(ExamType::Regular)
+}
+
+/// 从 `sqlite://<path>` 形式的 URL 取 hw.db 所在目录，拼出 `data/backups`。
+fn backups_dir_of(db_url: &str) -> Option<std::path::PathBuf> {
+    let path = std::path::Path::new(db_url.trim_start_matches("sqlite://"));
+    path.parent().map(|p| p.join("backups"))
+}
+
+/// 后台备份循环：启动先试一次，之后每小时检查「今天是否已有快照」，
+/// 没有（跨天/当天首次启动）就补一份并滚动清理。任何失败只打印，绝不打扰主流程。
+async fn backup_loop(pool: SqlitePool, dir: std::path::PathBuf) {
+    if let Some(p) = homework_core::backup::snapshot_if_due(&pool, &dir).await {
+        println!("✅ 已生成今日数据库快照：{}", p.display());
+    }
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3600));
+    ticker.tick().await; // 第一次 tick 立即返回，跳过
+    loop {
+        ticker.tick().await;
+        if let Some(p) = homework_core::backup::snapshot_if_due(&pool, &dir).await {
+            println!("✅ 跨天自动备份完成：{}", p.display());
+        }
+    }
+}
 
 fn main() {
     // DB 路径：默认与 egui 桌面端共享 `./data/hw.db`，可用 `HW_DB_URL` 覆盖
@@ -513,6 +1125,10 @@ fn main() {
         std::env::var("HW_DB_URL").unwrap_or_else(|_| "sqlite://./data/hw.db".to_string());
 
     tauri::Builder::default()
+        // 原生「另存为」对话框：导出学期总评时让用户自己挑保存位置。
+        .plugin(tauri_plugin_dialog::init())
+        // 打开导出的文件 / 所在目录：让"已导出：xxx.pdf"可点击直达。
+        .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
             // 同步初始化连接池（本地 SQLite 连库 + 跑迁移很快），
             // 保证 State 在所有命令被调用前就绪，避免“还没连上库就进网格”。
@@ -522,10 +1138,20 @@ fn main() {
                     std::process::exit(1);
                 },
             );
+            let data_dir = std::path::Path::new(db_url.trim_start_matches("sqlite://"))
+                .parent()
+                .unwrap_or(std::path::Path::new("."))
+                .to_path_buf();
             app.manage(AppState {
-                pool,
+                pool: pool.clone(),
                 current_user: Mutex::new(None),
+                data_dir,
+                p2p: Arc::new(Mutex::new(p2p_runtime::P2pSlot::Off)),
             });
+            // 自动备份：启动补当天快照 + 每小时检查跨天（data/backups/，保留 14 份）
+            if let Some(backups) = backups_dir_of(&db_url) {
+                tauri::async_runtime::spawn(backup_loop(pool.clone(), backups));
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -541,13 +1167,34 @@ fn main() {
             save_submissions_bulk,
             create_class,
             create_assignment,
-            import_students,
+            import_students_file,
             delete_class,
             // 错题分析（P1 内核 + P2 复习调度）
             add_wrong_question,
             get_student_mastery,
             get_review_queue,
-            record_redo
+            record_redo,
+            // 知识点管理
+            list_knowledge_points,
+            create_knowledge_point,
+            delete_knowledge_point,
+            // 班级热力图
+            get_class_heatmap,
+            // 工具：导出 / 备份（备份在 setup 后台循环，无命令）
+            export_grades_xlsx,
+            export_semester_pdf,
+            reveal_path,
+            // 订正追踪 / 预警确认
+            get_correction_summary,
+            ack_warning,
+            // P2P 同事同步（登录后自动启动；未就绪时单机模式照常）
+            p2p_status,
+            p2p_trust_peer,
+            p2p_dismiss_peer,
+            p2p_rescan,
+            p2p_sync_now,
+            p2p_add_peer,
+            p2p_set_sync_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running drafftink tauri application");

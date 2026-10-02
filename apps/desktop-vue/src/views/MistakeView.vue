@@ -5,18 +5,26 @@
 //   L3 明细层：学生掌握画像（kp 树 + 级别徽章 + 错因标签）与批量补标录入，默认收起。
 // 语义色只走 --level-* / --cause-* 变量；组件不硬编码颜色（UI 规范第七节）。
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   addWrongQuestion,
   getReviewQueue,
   getStudentMastery,
   listAssignments,
+  listKnowledgePoints,
   listStudents,
   recordRedo,
 } from '@/api'
 import { store } from '@/store'
 import CauseTag from '@/components/CauseTag.vue'
 import LevelBadge from '@/components/LevelBadge.vue'
-import { CAUSE_OPTIONS, type KpMasteryView, type ReviewItem, type StudentDto } from '@/types'
+import {
+  CAUSE_OPTIONS,
+  type KnowledgePointDto,
+  type KpMasteryView,
+  type ReviewItem,
+  type StudentDto,
+} from '@/types'
 
 const queue = ref<ReviewItem[]>([])
 const students = ref<StudentDto[]>([])
@@ -126,19 +134,34 @@ async function openDetail(sid: number) {
 // ── L3：批量补标录入（UI 规范 4.3「批量补标去错题页」） ──
 const formOpen = ref(false)
 const assignments = ref<{ id: number; title: string }[]>([])
-const form = ref({ studentId: 0, assignmentId: 0, kpId: 11, cause: 'careless', scoreLost: 0 })
+const form = ref({ studentId: 0, assignmentId: 0, kpId: 0, cause: 'careless', scoreLost: 0 })
 const formMsg = ref('')
+
+// 知识点下拉：管理页建的「章节→考点」树，父在前、子缩进，label 带 id 方便对账
+const kpOptions = ref<KnowledgePointDto[]>([])
 
 async function openForm() {
   formOpen.value = !formOpen.value
-  if (formOpen.value && assignments.value.length === 0) {
-    try {
-      const asg = await listAssignments(store.classId)
+  if (!formOpen.value) return
+  const needAssignments = assignments.value.length === 0
+  const needKps = kpOptions.value.length === 0
+  try {
+    const [asg, kps] = await Promise.all([
+      needAssignments ? listAssignments(store.classId) : Promise.resolve(null),
+      needKps ? listKnowledgePoints('数学') : Promise.resolve(null),
+    ])
+    if (asg) {
       assignments.value = asg.map((a) => ({ id: a.id, title: `${a.date} ${a.title}` }))
       if (assignments.value[0]) form.value.assignmentId = assignments.value[0].id
-    } catch (e) {
-      errorMsg.value = String(e)
     }
+    if (kps) {
+      kpOptions.value = kps
+      // 默认选第一个叶考点（若只有章节则选章节），避免误提交 kpId=0
+      const firstLeaf = kps.find((k) => k.parentId !== null) ?? kps[0]
+      if (firstLeaf) form.value.kpId = firstLeaf.id
+    }
+  } catch (e) {
+    errorMsg.value = String(e)
   }
 }
 
@@ -159,7 +182,15 @@ async function submit() {
   }
 }
 
-onMounted(load)
+// 路由对象：热力图点格子带 ?student=id 过来，onMounted 时自动展开该生画像
+const route = useRoute()
+const router = useRouter()
+
+onMounted(async () => {
+  await load()
+  const sid = Number(route.query.student)
+  if (sid > 0) openDetail(sid)
+})
 watch(() => store.classId, load)
 </script>
 
@@ -181,6 +212,9 @@ watch(() => store.classId, load)
         <span class="num">数学</span>
         <span class="cap">当前科目画像</span>
       </div>
+      <button class="heatmap-entry" title="整班 × 知识点的掌握度矩阵（doc 3.4 教学盲区）" @click="router.push('/heatmap')">
+        📊 班级热力图
+      </button>
     </div>
     <p v-if="doneFlash" class="flash">{{ doneFlash }}</p>
     <p v-if="errorMsg" class="err">{{ errorMsg }}</p>
@@ -248,7 +282,12 @@ watch(() => store.classId, load)
       <select v-model.number="form.assignmentId" class="ipt">
         <option v-for="a in assignments" :key="a.id" :value="a.id">{{ a.title }}</option>
       </select>
-      <input v-model.number="form.kpId" type="number" min="1" class="ipt kp-input" title="知识点 id（知识点管理 P3 前先手填）" />
+      <select v-model.number="form.kpId" class="ipt kp-input" title="知识点（去「知识点」页维护，层级不限）">
+        <option v-if="kpOptions.length === 0" :value="0" disabled>（还没有知识点，先去「知识点」页建）</option>
+        <option v-for="k in kpOptions" :key="k.id" :value="k.id">
+          {{ '　'.repeat(k.depth) }}{{ k.depth > 0 ? '├ ' : '' }}{{ k.name }}（#{{ k.id }}）
+        </option>
+      </select>
       <span class="pills">
         <button
           v-for="c in CAUSE_OPTIONS"
@@ -262,7 +301,7 @@ watch(() => store.classId, load)
         </button>
       </span>
       <input v-model.number="form.scoreLost" type="number" min="0" step="0.5" class="ipt small" title="失分" />
-      <button class="primary" :disabled="form.studentId === 0" @click="submit">录入</button>
+      <button class="primary" :disabled="form.studentId === 0 || form.kpId === 0" @click="submit">录入</button>
       <span v-if="formMsg" class="form-msg">{{ formMsg }}</span>
     </div>
 
@@ -270,7 +309,7 @@ watch(() => store.classId, load)
     <div v-if="detailOpen" class="detail">
       <div class="detail-head">
         <strong>{{ detailStudent?.name ?? `#${detailStudentId}` }}</strong>
-        <span class="muted">数学 · 知识点掌握度（父级 = 子级按出题次数加权）</span>
+        <span class="muted">数学 · 知识点掌握度（任意层级，父级 = 子级按出题次数自底向上加权）</span>
         <button class="ghost" @click="detailOpen = false">关闭</button>
       </div>
       <div v-if="masteryLoading" class="skeleton">加载中…</div>
@@ -280,7 +319,8 @@ watch(() => store.classId, load)
           v-for="m in mastery"
           :key="m.kpId"
           class="m-row"
-          :class="{ parent: m.parentId === null, systemic: m.isSystemic }"
+          :class="{ parent: m.depth === 0, systemic: m.isSystemic }"
+          :style="{ marginLeft: m.depth * 16 + 'px' }"
         >
           <span class="kp-name">{{ m.kpName }}</span>
           <span class="bar-track">
@@ -338,6 +378,20 @@ h3 {
 }
 .stat.hint .num {
   font-size: 16px;
+}
+.heatmap-entry {
+  margin-left: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  padding: 6px 14px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.heatmap-entry:hover {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 .flash {
   margin: 8px 0 0;

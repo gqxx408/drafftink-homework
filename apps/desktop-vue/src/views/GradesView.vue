@@ -2,7 +2,15 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import SubmissionCell from '@/components/SubmissionCell.vue'
 import { store } from '@/store'
-import { createAssignment, importStudents, isTauri } from '@/api'
+import {
+  createAssignment,
+  exportGradesXlsx,
+  exportSemesterPdf,
+  getCorrectionSummary,
+  importStudentsFile,
+  isTauri,
+  revealPath,
+} from '@/api'
 import {
   editor,
   load,
@@ -17,6 +25,7 @@ import {
   selectAll,
 } from '@/grid/editor'
 import { CORRECTION_VALUES, EXAM_TYPES, STATUS_VALUES } from '@/types'
+import type { CorrectionRowDto } from '@/types'
 
 const dirtyCount = computed(() => Object.keys(editor.dirty).length)
 const unsaved = computed(() => dirtyCount.value > 0 || editor.undoStack.length > 0)
@@ -113,25 +122,23 @@ async function confirmAddAsg() {
   }
 }
 
-// ── 导入名单（xlsx → base64） ──
-const fileInput = ref<HTMLInputElement | null>(null)
+// ── 导入名单：Tauri 弹原生「打开文件」对话框选 xlsx，Rust 侧读盘解析 ──
+// 不再用 <input type="file"> + FileReader：同一屏里一个是网页框、一个是原生框，
+// 观感和取消语义都不统一（2026-10-02 与导出 Excel / 导出 PDF 一并统一）。
 const importing = ref(false)
 const importMsg = ref('')
 
-function pickFile() {
-  fileInput.value?.click()
-}
-
-async function onFile(e: Event) {
-  const input = e.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = '' // 允许重复选同一文件
-  if (!file || store.classId === 0) return
+/** 导入名单；取消时返回 null，此时一行数据都没动。 */
+async function onImport() {
+  if (!isTauri) return
   importMsg.value = ''
   importing.value = true
   try {
-    const b64 = await fileToBase64(file)
-    const report = await importStudents(store.classId, b64)
+    const report = await importStudentsFile(store.classId)
+    if (!report) {
+      importMsg.value = '已取消导入'
+      return
+    }
     importMsg.value = `导入完成：新增 ${report.added}，更新 ${report.updated}，失败 ${report.failed}`
     await load(store.classId) // 刷新学生行
   } catch (err) {
@@ -141,19 +148,106 @@ async function onFile(e: Event) {
   }
 }
 
-/** 读取文件为「去掉 data URL 前缀」的纯 base64（Rust 端直接 base64::decode）。 */
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const result = reader.result as string
-      const comma = result.indexOf(',')
-      resolve(comma >= 0 ? result.slice(comma + 1) : result)
+// ── 导出 Excel：同样弹原生「另存为」，老师自选位置；取消 = 不落盘 ──
+const exporting = ref(false)
+const exportMsg = ref('')
+/** 已保存的 Excel 路径；非空时提示行可点击「打开所在文件夹」。 */
+const xlsxSavedPath = ref('')
+
+async function onExport() {
+  if (!isTauri) return
+  exporting.value = true
+  exportMsg.value = ''
+  xlsxSavedPath.value = ''
+  try {
+    const p = await exportGradesXlsx(store.classId)
+    if (p) {
+      exportMsg.value = `Excel 已保存：${p}`
+      xlsxSavedPath.value = p
+    } else {
+      exportMsg.value = '已取消导出'
     }
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(file)
-  })
+  } catch (e) {
+    exportMsg.value = `导出失败：${e}`
+  } finally {
+    exporting.value = false
+  }
 }
+
+/** 在资源管理器里打开已保存的 Excel 所在目录（路径可能很长，别让老师自己找）。 */
+async function onRevealXlsx() {
+  if (!xlsxSavedPath.value) return
+  try {
+    await revealPath(xlsxSavedPath.value)
+  } catch (e) {
+    exportMsg.value = `打不开所在目录：${e}`
+  }
+}
+
+// ── 学期总评 PDF 导出（整班一份多页）──
+// 独立 loading 态：PDF 渲染比 xlsx 慢（要排版 + 嵌中文字体），
+// 不复用 exporting，否则两个按钮会一起转圈、看不出在等哪个。
+const pdfExporting = ref(false)
+// 已导出的文件路径；非空时提示行可点击「打开所在文件夹」。
+const pdfMsg = ref('')
+const pdfSavedPath = ref('')
+
+async function onExportPdf() {
+  if (!isTauri) return
+  // 有未保存改动时先拦住：报告会读数据库里的分数，
+  // 拿未保存的脏矩阵去导出，报告上的数字会和界面上看到的不一致。
+  if (unsaved.value) {
+    pdfMsg.value = '有未保存的修改，请先保存再导出总评'
+    pdfSavedPath.value = ''
+    return
+  }
+  pdfExporting.value = true
+  pdfMsg.value = ''
+  pdfSavedPath.value = ''
+  try {
+    // 后端弹原生「另存为」对话框，用户自选位置；取消时返回 null
+    const p = await exportSemesterPdf(store.classId)
+    if (p) {
+      pdfMsg.value = `总评已保存：${p}`
+      pdfSavedPath.value = p
+    } else {
+      pdfMsg.value = '已取消导出'
+    }
+  } catch (e) {
+    pdfMsg.value = `总评导出失败：${e}`
+    pdfSavedPath.value = ''
+  } finally {
+    pdfExporting.value = false
+  }
+}
+
+async function onRevealPdf() {
+  if (!pdfSavedPath.value) return
+  try {
+    await revealPath(pdfSavedPath.value)
+  } catch (e) {
+    pdfMsg.value = `打不开所在目录：${e}`
+  }
+}
+
+// ── 订正追踪面板：每作业一行进度条（待订正/已订正/二次订正） ──
+const corrOpen = ref(false)
+const corrRows = ref<CorrectionRowDto[]>([])
+const corrLoading = ref(false)
+
+async function toggleCorr() {
+  corrOpen.value = !corrOpen.value
+  if (!corrOpen.value) return
+  corrLoading.value = true
+  try {
+    corrRows.value = await getCorrectionSummary(store.classId)
+  } finally {
+    corrLoading.value = false
+  }
+}
+
+const corrPct = (r: CorrectionRowDto) =>
+  r.total === 0 ? 0 : Math.round((r.done / r.total) * 100)
 
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
@@ -179,17 +273,36 @@ watch(
       <button class="btn" @click="selectAll">全选 (Ctrl+A)</button>
       <button class="btn" @click="pasteScores">粘贴成绩</button>
       <button class="btn" @click="openAddAsg">+ 添加作业</button>
-      <button class="btn" :disabled="importing" @click="pickFile">
+      <button class="btn" :disabled="importing" @click="onImport">
         {{ importing ? '导入中…' : '导入名单' }}
       </button>
-      <input
-        ref="fileInput"
-        type="file"
-        accept=".xlsx,.xls"
-        style="display: none"
-        @change="onFile"
-      />
+      <button class="btn" :disabled="exporting" @click="onExport">
+        {{ exporting ? '导出中…' : '导出 Excel' }}
+      </button>
+      <button
+        class="btn"
+        :disabled="pdfExporting || unsaved"
+        :title="unsaved ? '有未保存的修改，请先保存再导出' : '导出整班学期总评 PDF（每生一页）'"
+        @click="onExportPdf"
+      >
+        {{ pdfExporting ? '生成中…' : '学期总评 PDF' }}
+      </button>
+      <button class="btn" :disabled="corrLoading" @click="toggleCorr">
+        {{ corrOpen ? '收起订正' : '订正追踪' }}
+      </button>
       <span class="spacer" />
+      <!-- 导出 Excel 提示：保存成功后可点击「打开所在文件夹」直达文件 -->
+      <span v-if="exportMsg" class="imp-msg">
+        {{ exportMsg }}
+        <button
+          v-if="xlsxSavedPath"
+          class="link-btn"
+          title="在资源管理器中打开并选中该 Excel"
+          @click="onRevealXlsx"
+        >
+          打开所在文件夹
+        </button>
+      </span>
       <span v-if="unsaved" class="unsaved">● 未保存 ({{ dirtyCount }})</span>
       <span v-else class="saved">✓ 已同步</span>
       <button class="btn primary" :disabled="editor.saving || !unsaved" @click="onSave">
@@ -199,6 +312,36 @@ watch(
 
     <p v-if="editor.error" class="err">{{ editor.error }}</p>
     <p v-if="importMsg" class="imp-msg">{{ importMsg }}</p>
+    <!-- 总评 PDF 导出提示：保存成功后可点击「打开所在文件夹」直达文件 -->
+    <p v-if="pdfMsg" class="imp-msg">
+      {{ pdfMsg }}
+      <button
+        v-if="pdfSavedPath"
+        class="link-btn"
+        title="在资源管理器中打开并选中该 PDF"
+        @click="onRevealPdf"
+      >
+        打开所在文件夹
+      </button>
+    </p>
+
+    <!-- 订正追踪面板：每作业一行，进度条 = 已订正 / 总行数 -->
+    <div v-if="corrOpen" class="corr-panel">
+      <div v-if="corrLoading" class="corr-empty">加载中…</div>
+      <div v-else-if="corrRows.length === 0" class="corr-empty">该班还没有作业。</div>
+      <div v-else class="corr-row" v-for="r in corrRows" :key="r.assignmentId">
+        <span class="corr-name">{{ r.date }} {{ r.title }}</span>
+        <div class="corr-bar">
+          <div class="corr-fill" :style="{ width: corrPct(r) + '%' }" />
+        </div>
+        <span class="corr-num">
+          已订正 {{ r.done }}/{{ r.total }}
+          <template v-if="r.pending">· 待订正 {{ r.pending }}</template>
+          <template v-if="r.reCorrect">· 二次订正 {{ r.reCorrect }}</template>
+        </span>
+      </div>
+    </div>
+
     <p class="tip">
       行=学生，列=每次作业。键盘：方向键移动 · 空格循环状态 · 1-4 设状态 · 字符直填成绩 ·
       Alt+←/→ 切字段 · Enter/F2 编辑 · Ctrl+Z/Y 撤销重做 · Delete 清空 · Esc 取消。
@@ -316,6 +459,52 @@ watch(
   height: 100%;
   display: flex;
   flex-direction: column;
+}
+.corr-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 10px 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.corr-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 36px;
+}
+.corr-name {
+  width: 220px;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.corr-bar {
+  flex: 1;
+  max-width: 420px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.corr-fill {
+  height: 100%;
+  background: var(--ok);
+  transition: width 0.3s ease;
+}
+.corr-num {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.corr-empty {
+  color: var(--muted);
+  font-size: 13px;
 }
 .toolbar {
   display: flex;
@@ -453,6 +642,20 @@ watch(
   margin: 0 0 8px;
   font-size: 13px;
   color: #2fae5f;
+}
+/* 「打开所在文件夹」这类行内文字按钮：与提示同色系但可点击 */
+.link-btn {
+  margin-left: 8px;
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 13px;
+  color: #1a7f45;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.link-btn:hover {
+  color: #145c32;
 }
 .mask {
   position: fixed;

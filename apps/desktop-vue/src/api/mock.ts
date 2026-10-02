@@ -6,7 +6,9 @@
 import type {
   AssignmentDto,
   ClassDto,
-  FailedRowDto,
+  ClassHeatmapDto,
+  CorrectionRowDto,
+  KnowledgePointDto,
   KpMasteryView,
   RedoResult,
   ReviewItem,
@@ -15,7 +17,6 @@ import type {
   UserDto,
   WarningDto,
   WrongQuestionDto,
-  XlsxImportReportDto,
 } from '@/types'
 
 // ── 会话态（模拟 Tauri 登录态） ──
@@ -108,12 +109,13 @@ export function submissions(classId: number): SubmissionDto[] {
   return out
 }
 
-export function warnings(_classId: number): WarningDto[] {
-  // 演示用：仅给前两个学生挂两条预警
-  return [
-    { studentId: 3, warningId: 'w-1001', reason: '缺交 1 次（第一次作业）', severity: 'Medium', status: 'Open', createdAt: '2026-09-02T08:00:00Z' },
-    { studentId: 2, warningId: 'w-1002', reason: '连续下降 + 订正逾期', severity: 'High', status: 'Open', createdAt: '2026-09-16T08:00:00Z' },
+export function warnings(_classId: number, subject?: string): WarningDto[] {
+  // 演示用：仅给前两个学生挂两条预警（科目筛选与真实后端同语义：按学科前缀过滤）
+  const all: WarningDto[] = [
+    { studentId: 3, warningId: 'p2p-local-1-0003-Chinese-missing', reason: '语文：缺交 1 次（第一次作业）', severity: 'Medium', status: 'Open', createdAt: '2026-09-02T08:00:00Z' },
+    { studentId: 2, warningId: 'p2p-local-1-0002-Math-drop', reason: '数学：连续下降 + 订正逾期', severity: 'High', status: 'Open', createdAt: '2026-09-16T08:00:00Z' },
   ]
+  return subject ? all.filter((w) => w.warningId.includes(`-${subject}-`)) : all
 }
 
 /** 浏览器预览下的批量保存：不落库，仅模拟成功返回（页面 dirty 由前端本地清空）。 */
@@ -151,24 +153,9 @@ export function createAssignment(
   return id
 }
 
-/**
- * 导入名单：浏览器预览不解析真实 xlsx，仅模拟新增 2 名学生并返回报告；
- * 真实解析在 Tauri 端（前端读 xlsx → base64 传入）。
- */
-export async function importStudents(
-  classId: number,
-  _xlsxBase64: string,
-): Promise<XlsxImportReportDto> {
-  const arr = studentsMap[classId] ?? (studentsMap[classId] = [])
-  const added: StudentDto[] = []
-  for (let i = 1; i <= 2; i++) {
-    const num = `M${classId}${String(arr.length + i).padStart(3, '0')}`
-    added.push({ id: nextId++, classId, name: `导入${i}`, studentNumber: num })
-  }
-  studentsMap[classId] = [...arr, ...added]
-  const failedRows: FailedRowDto[] = []
-  return { added: added.length, updated: 0, failed: 0, failedRows }
-}
+// 注：名单导入在浏览器预览里**不可用**——它依赖 Tauri 原生「打开文件」对话框。
+// 这是刻意的设计（导入/导出三条文件交互统一走原生对话框），不是漏实现：
+// 假装导入成功只会让老师在校对时才发现名单没进来。所以 mock 里没有 importStudents。
 
 // ── 错题分析（浏览器预览用样例，形状与 Rust 返回一致） ──
 
@@ -259,6 +246,7 @@ export function studentMastery(studentId: number, subject: string): KpMasteryVie
       attempts: 4,
       level: base >= 0.85 ? '已掌握' : base >= 0.6 ? '不稳定' : '未掌握',
       isSystemic: base < 0.5,
+      depth: 1,
     },
     {
       kpId: 12,
@@ -268,6 +256,7 @@ export function studentMastery(studentId: number, subject: string): KpMasteryVie
       attempts: 2,
       level: base + 0.18 >= 0.85 ? '已掌握' : base + 0.18 >= 0.6 ? '不稳定' : '未掌握',
       isSystemic: false,
+      depth: 1,
     },
   ]
   const wsum = leaves.reduce((s, l) => s + Math.max(1, l.attempts), 0)
@@ -281,6 +270,7 @@ export function studentMastery(studentId: number, subject: string): KpMasteryVie
       attempts: leaves.reduce((s, l) => s + l.attempts, 0),
       level: agg >= 0.85 ? '已掌握' : agg >= 0.6 ? '不稳定' : '未掌握',
       isSystemic: false,
+      depth: 0,
     },
     ...leaves,
   ]
@@ -315,5 +305,132 @@ export function addWrongQuestion(
     questionHash: questionHash ?? '',
     errorCause,
     scoreLost,
+  }
+}
+
+// ── 知识点管理（浏览器预览用内存树） ──
+
+let kpSeq = 100
+/** mock 存储模型（不含 depth；depth 由 knowledgePoints() 组树时算出）。 */
+type KpStored = Omit<KnowledgePointDto, 'depth'>
+const kpStore: KpStored[] = [
+  { id: 10, subject: '数学', parentId: null, name: '一元二次方程' },
+  { id: 11, subject: '数学', parentId: 10, name: '判别式' },
+  { id: 12, subject: '数学', parentId: 10, name: '配方法' },
+  { id: 13, subject: '物理', parentId: null, name: '力学' },
+]
+
+export function knowledgePoints(subject: string): KnowledgePointDto[] {
+  // 组树后按 DFS 输出（父在前、子紧随、带 depth），与 Rust 端 list_knowledge_points 同构
+  const inSubject = kpStore.filter((k) => k.subject === subject).sort((a, b) => a.id - b.id)
+  const childrenOf = (pid: number | null) => inSubject.filter((k) => k.parentId === pid)
+  const out: KnowledgePointDto[] = []
+  const walk = (pid: number | null, depth: number) => {
+    for (const k of childrenOf(pid)) {
+      out.push({ ...k, depth })
+      walk(k.id, depth + 1)
+    }
+  }
+  walk(null, 0)
+  for (const k of inSubject) {
+    if (!out.some((o) => o.id === k.id)) out.push({ ...k, depth: 0 }) // 孤儿兜底
+  }
+  return out
+}
+
+export function createKnowledgePoint(
+  subject: string,
+  parentId: number | null,
+  name: string,
+): number {
+  const trimmed = name.trim()
+  if (!trimmed) throw new Error('知识点名称不能为空')
+  if (parentId !== null) {
+    const p = kpStore.find((k) => k.id === parentId)
+    if (!p) throw new Error(`父知识点不存在（id=${parentId}）`)
+    if (p.subject !== subject) throw new Error(`父知识点属于「${p.subject}」，不能挂到「${subject}」下`)
+  }
+  if (kpStore.some((k) => k.subject === subject && k.parentId === parentId && k.name === trimmed)) {
+    throw new Error(`同章节下已有同名知识点「${trimmed}」`)
+  }
+  const id = ++kpSeq
+  kpStore.push({ id, subject, parentId, name: trimmed } satisfies KpStored)
+  return id
+}
+
+export function deleteKnowledgePoint(kpId: number): number {
+  const k = kpStore.find((x) => x.id === kpId)
+  if (!k) throw new Error(`知识点不存在（id=${kpId}）`)
+  const hasRef = reviewStore.some((r) => r.kpId === kpId) || kpStore.some((x) => x.parentId === kpId)
+  if (hasRef) throw new Error('该知识点已有练习记录或子节点，删除会连带丢数据，已禁止')
+  const idx = kpStore.indexOf(k)
+  kpStore.splice(idx, 1)
+  return kpId
+}
+
+/** mock 订正追踪：3 次作业，覆盖 满/进行中/未开始 三种进度。 */
+/** mock 订正追踪：3 次作业，覆盖 满/进行中/未开始 三种进度。 */
+export function correctionSummary(_classId: number): CorrectionRowDto[] {
+  return [
+    { assignmentId: 1, date: '2026-10-01', title: '课时练习6', total: 8, pending: 3, done: 5, reCorrect: 1 },
+    { assignmentId: 2, date: '2026-09-28', title: '单元测验', total: 8, pending: 8, done: 0, reCorrect: 0 },
+    { assignmentId: 3, date: '2026-09-24', title: '课时练习5', total: 8, pending: 0, done: 8, reCorrect: 0 },
+  ]
+}
+
+/** mock 班级热力图：3 学生 × 2 考点，错落覆盖 掌握/不稳定/未掌握/系统性薄弱 四种格子。 */
+export function classHeatmap(_classId: number, subject: string): ClassHeatmapDto {
+  const cell = (p: number, causes: [number, number, number, number], systemic = false) => ({
+    pMastery: p,
+    attempts: causes.reduce((s, n) => s + n, 0),
+    causes: { concept: causes[0], compute: causes[1], read: causes[2], careless: causes[3] },
+    isSystemic: systemic,
+  })
+  const empty = { pMastery: null, attempts: 0, causes: null, isSystemic: false }
+  return {
+    subject,
+    kpIds: [11, 12],
+    kpNames: ['判别式', '配方法'],
+    rows: [
+      {
+        studentId: 1,
+        name: '张三',
+        studentNumber: '2023001',
+        cells: [cell(0.18, [3, 0, 0, 1], true), cell(0.42, [0, 2, 1, 0])],
+      },
+      {
+        studentId: 2,
+        name: '李四',
+        studentNumber: '2023002',
+        cells: [cell(0.66, [0, 1, 0, 2]), empty],
+      },
+      {
+        studentId: 3,
+        name: '王五',
+        studentNumber: '2023003',
+        cells: [cell(0.88, [0, 0, 0, 1]), cell(0.55, [1, 0, 1, 0])],
+      },
+    ],
+  }
+}
+
+/** P2P 状态（浏览器预览）：演示「已就绪 + 一位待确认同事」的样子。 */
+export function p2pStatus(): import('@/types').P2pStatusDto {
+  return {
+    state: 'on',
+    peerId: '12D3KooWMockPreviewPeerId0000000000000000000000',
+    displayName: '王老师',
+    subject: 'Math',
+    startedAt: '09:12:03',
+    listenAddrs: ['/ip4/192.168.1.23/tcp/4002/p2p/12D3KooWMock'],
+    connection: false,
+    connected: 0,
+    peerNames: [],
+    pending: ['李老师#12D3KooW'],
+    trusted: [],
+    syncFolder: null,
+    lastFileSync: null,
+    lastError: null,
+    bootError: null,
   }
 }

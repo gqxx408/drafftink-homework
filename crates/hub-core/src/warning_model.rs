@@ -59,6 +59,7 @@ pub enum WorkType {
     #[default]
     Regular, // 常规考试，难度 = 1.0
     Mock, // 模考，难度 = 0.85（分数虚高，需打折）
+    Midterm, // 期中考试，难度 = 1.0（与期末同级）
     Final, // 期末考试，难度 = 1.0
     Competition, // 竞赛，难度 = 1.2
 }
@@ -84,6 +85,7 @@ impl WorkType {
             WorkType::Quiz => 0.9,
             WorkType::Regular => 1.0,
             WorkType::Mock => 0.85,
+            WorkType::Midterm => 1.0,
             WorkType::Final => 1.0,
             WorkType::Competition => 1.2,
         }
@@ -100,18 +102,20 @@ impl WorkType {
             WorkType::Quiz => "quiz",
             WorkType::Regular => "regular",
             WorkType::Mock => "mock",
+            WorkType::Midterm => "midterm",
             WorkType::Final => "final",
             WorkType::Competition => "competition",
         }
     }
 
-    /// 是否为「有监考/可信度较高的考试」：Regular / Mock / Final / Competition。
+    /// 是否为「有监考/可信度较高的考试」：Regular / Mock / Midterm / Final / Competition。
     /// Homework 与 Quiz 无人监考或短测，不计入考试平均。
     pub fn is_exam(&self) -> bool {
         matches!(
             self,
             WorkType::Regular
                 | WorkType::Mock
+                | WorkType::Midterm
                 | WorkType::Final
                 | WorkType::Competition
         )
@@ -127,6 +131,7 @@ impl FromStr for WorkType {
             "homework" => WorkType::Homework,
             "quiz" => WorkType::Quiz,
             "mock" => WorkType::Mock,
+            "midterm" => WorkType::Midterm,
             "final" => WorkType::Final,
             "competition" => WorkType::Competition,
             _ => WorkType::Regular,
@@ -642,9 +647,11 @@ mod tests {
         assert_eq!("homework".parse::<WorkType>(), Ok(WorkType::Homework));
         assert_eq!("mock".parse::<WorkType>(), Ok(WorkType::Mock));
         assert_eq!("QUIZ".parse::<WorkType>(), Ok(WorkType::Quiz));
+        assert_eq!("midterm".parse::<WorkType>(), Ok(WorkType::Midterm));
         assert_eq!("final".parse::<WorkType>(), Ok(WorkType::Final));
         assert_eq!("competition".parse::<WorkType>(), Ok(WorkType::Competition));
         assert_eq!("unknown".parse::<WorkType>(), Ok(WorkType::Regular));
+        assert!(WorkType::Midterm.is_exam(), "期中有监考，计入考试均分");
         assert!(!WorkType::Homework.is_exam());
         assert!(WorkType::Regular.is_exam());
         assert!(WorkType::Mock.is_exam());
@@ -668,5 +675,22 @@ mod tests {
         let p_reg = latest_effective_percentage(&regular, 5).unwrap();
         let p_hw = latest_effective_percentage(&homework, 5).unwrap();
         assert_eq!(p_reg, p_hw, "两种类型的同样原始分必须归一到同一个百分比");
+    }
+
+    /// 期中考试与期末考试同级（难度系数都是 1.0）：均分、z-score、趋势线里
+    /// 期中不会凭空比期末"更容易"，两边可以直接排在同一条序列上。
+    #[test]
+    fn test_midterm_same_weight_as_final() {
+        assert_eq!(
+            WorkType::Midterm.difficulty_factor(),
+            WorkType::Final.difficulty_factor()
+        );
+        assert_eq!(WorkType::Midterm.difficulty_factor(), 1.0);
+        assert_eq!("midterm".parse::<WorkType>(), Ok(WorkType::Midterm));
+        assert_eq!(
+            WorkType::Midterm.as_str(),
+            "midterm",
+            "中枢侧的 wire 值必须与 ExamType 落库值一致"
+        );
     }
 }

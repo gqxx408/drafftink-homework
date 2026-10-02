@@ -135,6 +135,55 @@ pub struct KpMasteryView {
     ///
     /// 这是给教师的核心信号——**散发性错题靠重做，系统性薄弱靠重讲**。
     pub is_systemic: bool,
+    /// 树深（根 = 0），前端照此缩进渲染多级「章 → 节 → 考点」。
+    pub depth: i32,
+}
+
+/// 班级热力图（doc 3.4 教学盲区检测）：行=学生、列=知识点，格子=掌握度 + 错因分布。
+///
+/// 列只铺「本班有掌握度记录」的知识点——没人错过题的 kp 不占列，矩阵不留空城；
+/// 行按学号排序，格子与 `kp_ids` 下标对齐。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassHeatmap {
+    pub subject: String,
+    pub kp_ids: Vec<i32>,
+    pub kp_names: Vec<String>,
+    pub rows: Vec<HeatmapRow>,
+}
+
+/// 热力图一行 = 一个学生。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeatmapRow {
+    pub student_id: i32,
+    pub name: String,
+    pub student_number: String,
+    /// 与 `kp_ids` 等长的格子序列（前端照下标摆进矩阵）。
+    pub cells: Vec<HeatmapCell>,
+}
+
+/// 热力图一格 = 一个（学生, 知识点）交点。
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeatmapCell {
+    /// 掌握概率；`None` = 该生该 kp 没练过（前端渲染成空格，不算 0 分）。
+    pub p_mastery: Option<f64>,
+    pub attempts: i32,
+    /// 该交点的四错因分布（一条错题都没录过 = `None`）。
+    pub causes: Option<CauseCounts>,
+    /// 系统性薄弱（concept 错 ≥3 且 p < 0.5）。
+    pub is_systemic: bool,
+}
+
+/// 四错因计数（tooltip 错因占比条的数据源）。
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CauseCounts {
+    pub concept: i64,
+    pub compute: i64,
+    pub read: i64,
+    pub careless: i64,
 }
 
 /// 今日复习队列里的一条错题（按学生分组展示用）。

@@ -42,14 +42,36 @@ fn mm_of(pt: f32) -> Mm {
     Mm(pt / PT_PER_MM)
 }
 
-/// 一个维度的完整数据：个人得分、班级平均、领先率（都按 0 ~ 100 记）
+/// 一个维度的完整数据：个人得分、班级平均、超越百分位（都按 0 ~ 100 记）
 #[derive(Debug, Clone, Default)]
 pub struct DimensionData {
     pub name: String,
     pub student_score: f32,
     pub class_avg: f32,
-    /// 领先率：该生在班级所有学生中的百分位（0 ~ 100）
+    /// 「超过了班内 xx% 的同学」：同侪中成绩比自己低的占比（0 ~ 100）。
+    ///
+    /// 口径与命名变更（旧称"领先率"）：旧算法 `(n − rank) × 100 / n` 用全班人数做分母，
+    /// 第一名只能得 97，且整数截断。现改为"比自己低的人数 / (同侪人数 − 1)"，
+    /// 详见 [`crate::report::percentile_above`]。
     pub lead_rate: f32,
+    /// 六维综合得分（按 `DIMENSION_WEIGHTS` 加权，0 ~ 100）。
+    pub weighted_score: f32,
+    /// 六维综合得分在班内的百分位（0 ~ 100）——报告主打的"超过了 xx% 的同学"。
+    pub overall_percentile: f32,
+}
+
+/// 一次考试在个人报告里的一行（期中/期末用分数呈现，不用等级）。
+#[derive(Debug, Clone, Default)]
+pub struct ExamScoreRow {
+    /// 类型中文标签（期中考试/ 期末考试 / 模考 …）
+    pub label: String,
+    pub date: String,
+    /// 原始百分制分数（`score_to_percent` 换算后的值）
+    pub score: f32,
+    /// 全班该次考试的平均分（难度归一化后），用于"与班均比"的表述
+    pub class_avg: f32,
+    /// 是否是期中 / 期末（决定归入"考试"小节还是"过程"小节）
+    pub is_exam: bool,
 }
 
 /// 学期总评里“作业明细”表的一行：某次作业的成绩与等第。
@@ -73,8 +95,11 @@ pub struct SemesterReport {
     pub date: String,
     pub overall_comment: String,
     pub dimensions: [DimensionData; 6],
+    /// 期中 / 期末 / 模考等考试的分数行（按日期倒序，只含有成绩的考试）。
+    /// 用户要求"期中期末用分数"，故这里保留原始百分制分数而不转等级。
+    pub exams: Vec<ExamScoreRow>,
     /// 作业明细（每次作业一行：日期/内容/成绩/等第/订正）。为空时整块省略。
-    /// 数量多时仅显示能放进版面的前几行，超出部分用“（其余 N 次略）”收尾。
+    /// 数量多时仅显示能放进版面的前几行，超出部分用"（其余 N 次略）"收尾。
     pub assignments: Vec<AssignmentScoreRow>,
     /// 注意事项（每条一个 "-" 点）。为空时整块省略（连标题都不画）。
     pub warnings: Vec<String>,
@@ -154,6 +179,11 @@ impl SemesterReport {
 
         // ---------- 4. 总评文字（自动换行）----------
         self.text(&layer, font, "总评", 13.0, MARGIN, y_from_top(70.0), &accent())?;
+        // 综合得分摘要行：把"六维加权综合得分 + 超过了班内 xx% 的同学"提到最显眼处。
+        // 报告要回答家长最先关心的问题——"我孩子这学期到底怎么样"——所以给一个
+        // 明确的总结论，而不是让家长自己在下面六个维度里心算加权平均。
+        let summary = self.composite_summary();
+        self.text(&layer, font, &summary, 12.0, MARGIN + 40.0, y_from_top(71.0), &dark())?;
         let comment_width = content_right - MARGIN;
         self.draw_wrapped(
             &layer,
@@ -161,7 +191,7 @@ impl SemesterReport {
             &self.overall_comment,
             11.0,
             MARGIN,
-            y_from_top(82.0),
+            y_from_top(86.0),
             comment_width,
             16.0,
             &dark(),
@@ -170,6 +200,16 @@ impl SemesterReport {
         // ---------- 4.5 作业明细（有数据才画，放进总评与雷达之间的留白）----------
         if !self.assignments.is_empty() {
             self.draw_assignments_table(&layer, font, 132.0)?;
+        }
+
+        // ---------- 4.6 考试分数（期中/期末用分数呈现）----------
+        // 有考试才画，且只在有作业明细时往下顺延，避免与雷达区(cy=470)撞版。
+        let mut next_top = 132.0;
+        if !self.assignments.is_empty() {
+            next_top = 132.0 + 14.0 * (self.assignments.len().min(4) as f32 + 1.0) + 14.0;
+        }
+        if !self.exams.is_empty() {
+            self.draw_exam_table(&layer, font, next_top)?;
         }
 
         // ---------- 5. 六边形雷达图（中心偏页面正中）----------
@@ -509,11 +549,13 @@ impl SemesterReport {
 
         // 表头（小标题）
         let head_y = y_from_top(header_top);
-        for &x0 in &[left_x, right_x] {
+        for& x0 in &[left_x, right_x] {
             self.text(layer, font, "维度", head_fs, x0 + c_name, head_y, &accent())?;
             self.text(layer, font, "个人", head_fs, x0 + c_mine, head_y, &accent())?;
             self.text(layer, font, "班均", head_fs, x0 + c_avg, head_y, &accent())?;
-            self.text(layer, font, "领先率", head_fs, x0 + c_lead, head_y, &accent())?;
+            // 表头写"超越"而非"领先率"：语义是"超过了班内 xx% 的同学"（百分位），
+            // "领先率"易被理解成"领先多少个百分点"。
+            self.text(layer, font, "超越", head_fs, x0 + c_lead, head_y, &accent())?;
         }
         // 表头下细线
         self.hline(layer, left_x, PAGE_W - MARGIN, head_y - 4.0)?;
@@ -615,6 +657,98 @@ impl SemesterReport {
                 layer,
                 font,
                 &format!("（其余 {} 次略）", self.assignments.len() - MAX_ROWS),
+                9.0,
+                x_date,
+                y,
+                &grey(),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// 报告顶部的总结论：六维综合得分 + 班内百分位。
+    ///
+    /// 措辞三档，避免"超过了 0% 的同学"这种反直觉表达：
+    /// - 前列（100%）："综合表现位居班级最前列"
+    /// - 靠后（0%）："综合表现仍需努力"
+    /// - 中间：直说"超过了班内 xx% 的同学"
+    ///
+    /// **全班无可比同侪**（没人有成绩）时 `overall_percentile` 为 0，
+    /// 此时只报绝对分、不报百分位——没依据的对比不如不写。
+    fn composite_summary(&self) -> String {
+        let score = self.dimensions.first().map(|d| d.weighted_score).unwrap_or(0.0);
+        let pct = self
+            .dimensions
+            .first()
+            .map(|d| d.overall_percentile)
+            .unwrap_or(0.0);
+        if pct <= 0.0 {
+            format!("综合得分 {:.0} 分", score)
+        } else if pct >= 100.0 {
+            format!("综合得分 {:.0} 分 · 综合表现位居班级最前列", score)
+        } else {
+            format!("综合得分 {:.0} 分 · 超过了班内 {:.0}% 的同学", score, pct)
+        }
+    }
+
+    /// 考试分数小节：期中 / 期末 / 模考逐次列出**分数**（不转等级）。
+    ///
+    /// 为什么用分数而不是等级：用户明确要求"期中期末用分数"。分数的信息量对家长
+    /// 更高（能看出是 78还是 82，等级会把这个差别抹平），且单次考试分数是
+    /// §"报告给单个学生看"场景下的正常呈现。分数旁并排给班均，方便看相对位置。
+    ///
+    /// 版面约束：单页 A4 要塞总评 + 作业明细 + 考试 + 雷达 + 明细表，
+    /// 所以最多`MAX_ROWS` 次考试，超出用"（另有 N 次考试）"收尾。
+    fn draw_exam_table(
+        &self,
+        layer: &PdfLayerReference,
+        font: &IndirectFontRef,
+        top_offset: f32,
+    ) -> anyhow::Result<()> {
+        const MAX_ROWS: usize = 4;
+        let x_date = MARGIN;
+        let x_label = MARGIN + 96.0;
+        let x_score = MARGIN + 160.0;
+        let x_avg = MARGIN + 232.0;
+
+        self.text(layer, font, "考试分数", 13.0, x_date, y_from_top(top_offset), &accent())?;
+        let head_y = y_from_top(top_offset + 15.0);
+        self.text(layer, font, "日期", 9.5, x_date, head_y, &dark())?;
+        self.text(layer, font, "类型", 9.5, x_label, head_y, &dark())?;
+        self.text(layer, font, "我的分数", 9.5, x_score, head_y, &dark())?;
+        self.text(layer, font, "班均", 9.5, x_avg, head_y, &dark())?;
+        self.hline(layer, x_date, PAGE_W - MARGIN, head_y - 3.0)?;
+
+        for (i, e) in self.exams.iter().take(MAX_ROWS).enumerate() {
+            let y = head_y - 14.0 - i as f32 * 14.0;
+            self.text(layer, font, &e.date, 9.0, x_date, y, &dark())?;
+            self.text(layer, font, &e.label, 9.0, x_label, y, &dark())?;
+            // 分数保留一位小数：整数会让人误以为精确到个位，其实原始分可能是 82.5
+            self.text(
+                layer,
+                font,
+                &format!("{:.1}", e.score),
+                9.0,
+                x_score,
+                y,
+                &dark(),
+            )?;
+            self.text(
+                layer,
+                font,
+                &format!("{:.1}", e.class_avg),
+                9.0,
+                x_avg,
+                y,
+                &grey(),
+            )?;
+        }
+        if self.exams.len() > MAX_ROWS {
+            let y = head_y - 14.0 - MAX_ROWS as f32 * 14.0;
+            self.text(
+                layer,
+                font,
+                &format!("（另有 {} 次考试）", self.exams.len() - MAX_ROWS),
                 9.0,
                 x_date,
                 y,
@@ -783,6 +917,8 @@ mod tests {
                 student_score: [90.0, 80.0, 85.0, 60.0, 95.0, 90.0][i],
                 class_avg: [80.0, 70.0, 78.0, 55.0, 88.0, 82.0][i],
                 lead_rate: [83.0, 60.0, 75.0, 50.0, 90.0, 95.0][i],
+                weighted_score: 86.0,
+                overall_percentile: 78.0,
             })
             .collect();
         SemesterReport {
@@ -793,6 +929,22 @@ mod tests {
             date: today_iso(),
             overall_comment: "本学期共完成作业 45 次，提交率 95%，平均等级 B+。订正完成率 80%，有提升空间。整体表现良好。".into(),
             dimensions: dims.try_into().unwrap(),
+            exams: vec![
+                ExamScoreRow {
+                    label: "期末考".into(),
+                    date: "2026-01-15".into(),
+                    score: 88.5,
+                    class_avg: 79.2,
+                    is_exam: true,
+                },
+                ExamScoreRow {
+                    label: "模考".into(),
+                    date: "2025-11-08".into(),
+                    score: 82.0,
+                    class_avg: 75.4,
+                    is_exam: true,
+                },
+            ],
             assignments: vec![
                 AssignmentScoreRow {
                     date: "2026-09-01".into(),
@@ -940,6 +1092,9 @@ mod tests {
                 student_score: student[i],
                 class_avg: class_avg[i],
                 lead_rate: lead[i],
+                // 版面核对样本：给一组固定的综合分/百分位，让顶部总结论行有内容可看
+                weighted_score: student[i] * 0.9 + 8.0,
+                overall_percentile: lead[i],
             })
             .collect();
         SemesterReport {
@@ -950,6 +1105,22 @@ mod tests {
             date: today_iso(),
             overall_comment: "本样本仅用于版面核对，数据由测试构造。".into(),
             dimensions: dims.try_into().unwrap(),
+            exams: vec![
+                ExamScoreRow {
+                    label: "期末考".into(),
+                    date: "2026-01-15".into(),
+                    score: student[2],
+                    class_avg: class_avg[2],
+                    is_exam: true,
+                },
+                ExamScoreRow {
+                    label: "模考".into(),
+                    date: "2025-11-08".into(),
+                    score: student[2] - 4.0,
+                    class_avg: class_avg[2] - 3.0,
+                    is_exam: true,
+                },
+            ],
             assignments: Vec::new(),
             warnings: vec!["示例注意事项：请保持作业节奏。".into()],
             trend_data: Vec::new(),
