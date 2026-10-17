@@ -1,0 +1,71 @@
+# 鸿蒙 NEXT 交叉编译配置（aarch64-unknown-linux-ohos）
+#
+# 前置（用户本机设置）：
+#   1) 设 OHOS_NDK_HOME 指向 **SDK 根目录**（即包含 native\ 的那一层），例如
+#      D:\Program Files\Huawei\DevEco Studio\sdk\default\harmonyos
+#      （里面要有 native\llvm\bin\clang.exe 与 native\sysroot\）。
+#      ⚠️ 注意：napi-build-ohos 1.2.0 会读 OHOS_NDK_HOME 并自行拼 native\，
+#      所以这里必须是 SDK 根目录，不是 native\ 本身；.cmd 包装脚本也按此拼接。
+#
+#      ⚠️⚠️ 路径**绝不能含空格**（如上例的 `Program Files` / `DevEco Studio`）：
+#      .cmd 由 cmd.exe 解析，空格会把参数拆开，链接期报 GBK 乱码
+#      `此时不应有 Files\Huawei\DevEco`（"此时不应有 X" = cmd 语法错误），exit 255，
+#      且 clang 根本没跑（真错看 %TEMP%\ohos-clang.log 才发现没内容）。
+#      napi-build-ohos 还会把含空格的 NDK 路径经 `-L native=` 塞进链接参数，
+#      经 .cmd 的 `%*` 二次解析时同样炸。解法：映射到无空格盘符再指过去，例如
+#        subst O: "D:\Program Files\Huawei\DevEco Studio\sdk\default\harmonyos"
+#        set OHOS_NDK_HOME=O:
+#        set PATH=O:\native\llvm\bin;%PATH%
+#      （或 mklink /J 建无空格目录联接，跨会话持久）。
+#   2) 把 %OHOS_NDK_HOME%\llvm\bin 加进 PATH（让 llvm-ar / llvm-ranlib 能被找到）
+#   3) 在 bindings/harmony-napi 目录下跑 cargo build —— 本配置的 .cmd 包装脚本
+#      放在该目录，cargo 从 cwd 解析它们
+#
+# 包装脚本 aarch64-unknown-linux-ohos-clang.cmd / .cmd 内部读 %OHOS_NDK_HOME%，
+# 因此本文件不写死任何机器相关的绝对路径。
+#
+# ⚠️ Windows 约束：CreateProcess 不会从 cwd 搜索 .cmd，所以这两个脚本必须能在
+# PATH 上解析（否则 cc-rs 报 "failed to find tool ... program not found"）。二选一：
+#   - 把本目录（bindings/harmony-napi）加进 PATH；或
+#   - 把两个 .cmd 复制到 %OHOS_NDK_HOME%\llvm\bin（该目录已在 PATH 上）。
+# 改完 PATH 后需重开终端再 cargo build。
+#
+# 依据：https://doc.rust-lang.org/rustc/platform-support/openharmony.html
+# （OpenHarmony SDK 不直接支持 Rust 编译，必须包一层 clang 设置 --target/--sysroot）
+
+[target.aarch64-unknown-linux-ohos]
+# ⚠️ 直接用 clang.exe 当链接器，**不要**走 .cmd 包装：
+# rustc 对原生 exe 会自己按 Windows 规则加引号，而 .cmd 的 `%*` 会被 cmd.exe
+# **二次解析**——rustc 传来的 `C:\Users\William Guo\.rustup\...`（用户名含空格）
+# 会被拆开，直接把脚本打成语法错（`此时不应有 Files\Huawei\DevEco`，exit 255）。
+#
+# 下面的路径是**机器相关**的：把 C:/ohos 换成你实际的 NDK 根目录
+# （建议先 `mklink /J C:\ohos "<SDK 根>"` 去掉空格，rustup 那条路仍有空格）。
+# 想临时覆盖而不改文件：
+#   set CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER=<clang.exe 全路径>
+linker = "C:/ohos/native/llvm/bin/clang.exe"
+ar = "llvm-ar"
+rustflags = [
+  # ⚠️ `--target` 必须**排第一**。少了它 clang 会按 Windows 宿主
+  # (*-windows-msvc) 的 MSVC 驱动工作，而那个驱动下 `-fuse-ld=lld` 会被解析成
+  # `lld-link.exe`（MSVC flavor）——它不认 GNU ld 的 --version-script /
+  # --no-undefined-version / --eh-frame-hdr / -z，于是链接期报
+  #   lld: error: unknown argument: --version-script=...
+  # 指定 ohos 目标后 clang 走 GNU 驱动，`lld` 自然就是 GNU flavor 的 ld.lld。
+  "-C", "link-arg=--target=aarch64-linux-ohos",
+  # ⚠️ `-fuse-ld=` 只接受 clang 的固定名字表（bfd/gold/lld/lld-link/mold…），
+  # **没有 `ld.lld`**，写了会报 "invalid linker name in argument '-fuse-ld=ld.lld'"。
+  # 正确写法就是 `lld`，靠上面的 `--target` 来决定它是哪个 flavor。
+  "-C", "link-arg=-fuse-ld=lld",
+  # 绕开 .cmd 后，这三个原本由 .cmd 注入，必须在这里补回来，
+  # 否则 clang 会按 Windows 宿主目标链接。
+  "-C", "link-arg=--sysroot=C:/ohos/native/sysroot",
+  "-C", "link-arg=-D__MUSL__",
+]
+
+[env]
+# cc-rs（ring / libsqlite3-sys 等 C 代码）用的交叉编译器
+CC_aarch64_unknown_linux_ohos = "aarch64-unknown-linux-ohos-clang.cmd"
+CXX_aarch64_unknown_linux_ohos = "aarch64-unknown-linux-ohos-clang++.cmd"
+AR_aarch64_unknown_linux_ohos = "llvm-ar"
+RANLIB_aarch64_unknown_linux_ohos = "llvm-ranlib"

@@ -126,6 +126,21 @@ struct FailedRowDto {
     name: String,
 }
 
+/// 一名学生某学期的教师寄语（「学期评语」面板读写用）。
+///
+/// `semester` 一并返回：前端要显示「2026 学期评语」，而学期名只能由后端按班级推导，
+/// 让前端自己拼字符串迟早会和报告里的学期名对不上。清空评语后整行删除，
+/// 这里也就不再返回（前端据此把输入框恢复成占位态）。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TeacherCommentDto {
+    student_id: i32,
+    semester: String,
+    text: String,
+    /// 最后修改时间（"YYYY-MM-DD HH:MM:SS"）
+    updated_at: String,
+}
+
 /// 单笔单元格改动（前端 dirty 矩阵原子单元），从 `invoke` 收来后转成
 /// `homework_core::db::models::SubmissionDelta` 交给 facade 批量落库。
 #[derive(serde::Deserialize)]
@@ -744,7 +759,9 @@ async fn export_grades_xlsx(
 /// 报告内容要点（2026-10-02 实现）：
 /// - 顶部总结论给出**六维加权综合得分**与"超过了班内 xx% 的同学"（百分位口径）；
 /// - 期中/期末/模考以**分数**呈现（不转等级），并并排给班均；
-/// - 逐维度表列出个人/班均/超越百分位，便于家长看清差距在哪个维度。
+/// - 逐维度表列出个人/班均/超越百分位，便于家长看清差距在哪个维度；
+/// - 末尾「教师寄语」是老师手写的那一段（教师单独录入，空则整块省略），
+///   之后才是家长签字栏——寄语占了几行，签字栏自动往下顺延，不会撞版。
 #[tauri::command(rename_all = "camelCase")]
 async fn export_semester_pdf(
     app: tauri::AppHandle,
@@ -767,7 +784,7 @@ async fn export_semester_pdf(
     // 内核负责数据准备 + 排版渲染（含中文字体解析），失败时错误信息已带原因。
     // 注意：**先渲染再问路径**——让用户在等待渲染期间就能在对话框里选好位置，
     // 也避免用户选了路径后发现根本导不出（无成绩/无学生）却留下空文件。
-    let bytes = facade::export_pdf(&state.pool, class_id)
+    let bytes = facade::export_pdf(&state.pool, teacher_id, class_id)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -798,6 +815,60 @@ async fn export_semester_pdf(
     // 兜底：若用户选了只读位置/磁盘满，这里报错而不是静默失败。
     std::fs::write(&path, bytes).map_err(|e| format!("保存失败：{e}"))?;
     Ok(Some(path.to_string_lossy().to_string()))
+}
+
+// ─────────────────────────────── 学期评语（教师寄语） ───────────────────────────────
+
+/// 读一名学生的学期评语（教师寄语）。没写过返回 `null`。
+///
+/// 学期名由后端按班级推导——和总评 PDF 用的是同一个 [`facade::resolve_semester`]，
+/// 前端不必自己拼字符串，也就不可能出现「面板存在 A 学期、报告画在 B 学期」。
+///
+/// 这是唯一一处「按学生单独写」的录入：老师点开某个学生，改这一段话即可，
+/// 不做整班批量面板（2026-10-03 的产品确认）。
+#[tauri::command(rename_all = "camelCase")]
+async fn get_teacher_comment(
+    state: State<'_, AppState>,
+    class_id: i32,
+    student_id: i32,
+) -> Result<Option<TeacherCommentDto>, String> {
+    let teacher_id = current_teacher_id(&state)?;
+    let c = facade::get_teacher_comment(&state.pool, teacher_id, class_id, student_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(c.map(|c| TeacherCommentDto {
+        student_id: c.student_id,
+        semester: c.semester,
+        text: c.text,
+        updated_at: c.updated_at,
+    }))
+}
+
+/// 写（或清空）一名学生的学期评语。`text` 为空白时清空：删行，不留空壳。
+///
+/// 长度上限由内核 [`facade::MAX_COMMENT_LEN`] 把关（PDF 版式只留 4 行位置），
+/// 超长直接报错而不是截断保存——悄悄截掉老师的句子比报错更伤。
+#[tauri::command(rename_all = "camelCase")]
+async fn save_teacher_comment(
+    state: State<'_, AppState>,
+    class_id: i32,
+    student_id: i32,
+    text: String,
+) -> Result<(), String> {
+    let teacher_id = current_teacher_id(&state)?;
+    let semester = facade::resolve_semester(&state.pool, class_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    facade::upsert_teacher_comment(
+        &state.pool,
+        teacher_id,
+        class_id,
+        student_id,
+        &semester,
+        &text,
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// 在资源管理器里打开导出好的文件（或其所在文件夹）。
@@ -1184,6 +1255,9 @@ fn main() {
             export_grades_xlsx,
             export_semester_pdf,
             reveal_path,
+            // 学期评语（教师寄语，按学生单独写）
+            get_teacher_comment,
+            save_teacher_comment,
             // 订正追踪 / 预警确认
             get_correction_summary,
             ack_warning,

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  AppCompat 主题：AppCompatActivity 必须用 AppCompat 系列主题，
+  否则运行期抛 "You need to use a Theme.AppCompat theme"。
+  父项目 hw-tracker 的界面用中文，这个文件保持 ASCII 以免资源解析踩编码坑。
+-->
+<resources>
+    <style name="Theme.Homework" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">?android:attr/colorBackground</item>
+    </style>
+</resources>

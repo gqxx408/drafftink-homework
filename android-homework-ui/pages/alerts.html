@@ -1,0 +1,837 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>预警中心</title>
+    <style id="theme-vars">
+/* ============================================================
+ * 作业统计安卓端 - 品牌样式（沿用现有暗色设计系统）
+ * 设计原则：少读字、少点击、少纠错、看得清
+ * ============================================================ */
+
+:root {
+  /* ── 骨架色 ── */
+  --hw-bg: #14161a;
+  --hw-panel: #1c1f26;
+  --hw-panel-2: #232733;
+  --hw-border: #2c3140;
+  --hw-text-primary: #e6e8ee;
+  --hw-text-muted: #9aa3b2;
+  --hw-accent: #4c8dff;
+
+  /* ── 预警语义色（与预警分级一一对应，禁作装饰） ── */
+  --hw-level-urgent: #ff5c5c;   /* 🔴 紧急 */
+  --hw-level-warn: #ffd166;     /* 🟠 预警 */
+  --hw-level-watch: #b8a13c;    /* 🟡 关注（降饱和） */
+  --hw-level-ok: #8ce99a;       /* 🟢 已掌握/已处理 */
+
+  /* ── 错因语义色 ── */
+  --hw-cause-concept: #c77dff;
+  --hw-cause-compute: #4c8dff;
+  --hw-cause-read: #f4a261;
+  --hw-cause-careless: #9aa3b2;
+
+  /* ── 提交状态色 ── */
+  --hw-status-submitted: #8ce99a;   /* 已交 */
+  --hw-status-missing: #ff5c5c;     /* 未交 */
+  --hw-status-late: #ffd166;        /* 补交 */
+  --hw-status-exempt: #9aa3b2;      /* 免做 */
+
+  /* ── 订正状态色 ── */
+  --hw-correction-done: #8ce99a;      /* 已订正 */
+  --hw-correction-pending: #ffd166;   /* 待订正 */
+  --hw-correction-re: #ff5c5c;        /* 二次订正 */
+  --hw-correction-none: #9aa3b2;      /* 无需订正 */
+
+  /* ── 圆角 ── */
+  --hw-radius-sm: 4px;
+  --hw-radius-md: 8px;
+  --hw-radius-lg: 12px;
+  --hw-radius-xl: 14px;
+  --hw-radius-full: 9999px;
+
+  /* ── 间距 ── */
+  --hw-space-1: 4px;
+  --hw-space-2: 8px;
+  --hw-space-3: 12px;
+  --hw-space-4: 16px;
+  --hw-space-5: 20px;
+  --hw-space-6: 24px;
+  --hw-space-8: 32px;
+}
+
+/* ── 语义别名（供 apply-html-head-contract 使用） ── */
+:root {
+  --color-background: var(--hw-bg);
+  --color-foreground: var(--hw-text-primary);
+  --color-card: var(--hw-panel);
+  --color-card-foreground: var(--hw-text-primary);
+  --color-popover: var(--hw-panel);
+  --color-popover-foreground: var(--hw-text-primary);
+  --color-primary: var(--hw-accent);
+  --color-primary-foreground: #ffffff;
+  --color-muted: var(--hw-panel-2);
+  --color-muted-foreground: var(--hw-text-muted);
+  --color-border: var(--hw-border);
+  --color-input: var(--hw-border);
+  --color-ring: var(--hw-accent);
+  --color-success: var(--hw-level-ok);
+  --color-warning: var(--hw-level-warn);
+  --color-error: var(--hw-level-urgent);
+  --color-info: var(--hw-accent);
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-full: 9999px;
+}
+
+/* ── 字体系统 ── */
+:root {
+  --font-sans: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", monospace;
+}
+
+html {
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--hw-text-primary);
+  background: var(--hw-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ── 字号层级 ── */
+.text-display-lg {
+  font-size: 36px;
+  line-height: 44px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.text-display-md {
+  font-size: 28px;
+  line-height: 36px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.text-title-lg {
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+}
+
+.text-title-md {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 500;
+}
+
+.text-title-sm {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+}
+
+.text-body-lg {
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 400;
+}
+
+.text-body-md {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+}
+
+.text-body-sm {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+}
+
+.text-label-lg {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+}
+
+.text-label-md {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+}
+
+.text-label-sm {
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 500;
+}
+
+/* ── 等宽数字（tabular-nums） ── */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+/* ── 工具类 ── */
+.text-primary { color: var(--hw-text-primary); }
+.text-muted { color: var(--hw-text-muted); }
+.text-accent { color: var(--hw-accent); }
+.text-success { color: var(--hw-level-ok); }
+.text-warning { color: var(--hw-level-warn); }
+.text-error { color: var(--hw-level-urgent); }
+
+.bg-bg { background-color: var(--hw-bg); }
+.bg-panel { background-color: var(--hw-panel); }
+.bg-panel-2 { background-color: var(--hw-panel-2); }
+.bg-border { background-color: var(--hw-border); }
+
+.border-border { border-color: var(--hw-border); }
+
+/* 滚动条美化 */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--hw-border);
+  border-radius: 9999px;
+}
+
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.1/dist/index.global.js"></script>
+    <script src="https://unpkg.com/lucide@1.8.0/dist/umd/lucide.min.js"></script>
+    <style type="text/tailwindcss">
+  @theme inline {
+    --color-accent: var(--hw-accent);
+    --color-border: var(--hw-border);
+    --color-background: var(--hw-bg);
+    --color-foreground: var(--color-foreground);
+    --color-card: var(--color-card);
+    --color-card-foreground: var(--color-card-foreground);
+    --color-popover: var(--color-popover);
+    --color-popover-foreground: var(--color-popover-foreground);
+    --color-primary: var(--color-primary);
+    --color-primary-foreground: var(--color-primary-foreground);
+    --color-muted: var(--color-muted);
+    --color-muted-foreground: var(--color-muted-foreground);
+    --color-input: var(--color-input);
+    --color-ring: var(--color-ring);
+    --radius-sm: var(--hw-radius-sm);
+    --radius-md: var(--hw-radius-md);
+    --radius-lg: var(--hw-radius-lg);
+    --radius-xl: var(--hw-radius-xl);
+  }
+  @layer base {
+    body { background: var(--hw-bg); color: var(--hw-text-primary); }
+    td, th { @apply break-words; word-break: break-all; word-break: auto-phrase; }
+    th { @apply whitespace-nowrap; }
+  }
+    </style>
+    <style id="semantic-token-fallback">
+      .bg-accent { background-color: var(--hw-accent); }
+      .text-accent { color: var(--hw-accent); }
+      .border-accent { border-color: var(--hw-accent); }
+      .ring-accent { --tw-ring-color: var(--hw-accent); }
+      .bg-border { background-color: var(--hw-border); }
+      .text-border { color: var(--hw-border); }
+      .border-border { border-color: var(--hw-border); }
+      .ring-border { --tw-ring-color: var(--hw-border); }
+      .bg-background { background-color: var(--hw-bg); }
+      .text-background { color: var(--hw-bg); }
+      .border-background { border-color: var(--hw-bg); }
+      .ring-background { --tw-ring-color: var(--hw-bg); }
+      .bg-foreground { background-color: var(--color-foreground); }
+      .text-foreground { color: var(--color-foreground); }
+      .border-foreground { border-color: var(--color-foreground); }
+      .ring-foreground { --tw-ring-color: var(--color-foreground); }
+      .bg-card { background-color: var(--color-card); }
+      .text-card { color: var(--color-card); }
+      .border-card { border-color: var(--color-card); }
+      .ring-card { --tw-ring-color: var(--color-card); }
+      .bg-card-foreground { background-color: var(--color-card-foreground); }
+      .text-card-foreground { color: var(--color-card-foreground); }
+      .border-card-foreground { border-color: var(--color-card-foreground); }
+      .ring-card-foreground { --tw-ring-color: var(--color-card-foreground); }
+      .bg-popover { background-color: var(--color-popover); }
+      .text-popover { color: var(--color-popover); }
+      .border-popover { border-color: var(--color-popover); }
+      .ring-popover { --tw-ring-color: var(--color-popover); }
+      .bg-popover-foreground { background-color: var(--color-popover-foreground); }
+      .text-popover-foreground { color: var(--color-popover-foreground); }
+      .border-popover-foreground { border-color: var(--color-popover-foreground); }
+      .ring-popover-foreground { --tw-ring-color: var(--color-popover-foreground); }
+      .bg-primary { background-color: var(--color-primary); }
+      .text-primary { color: var(--color-primary); }
+      .border-primary { border-color: var(--color-primary); }
+      .ring-primary { --tw-ring-color: var(--color-primary); }
+      .bg-primary-foreground { background-color: var(--color-primary-foreground); }
+      .text-primary-foreground { color: var(--color-primary-foreground); }
+      .border-primary-foreground { border-color: var(--color-primary-foreground); }
+      .ring-primary-foreground { --tw-ring-color: var(--color-primary-foreground); }
+      .bg-muted { background-color: var(--color-muted); }
+      .text-muted { color: var(--color-muted); }
+      .border-muted { border-color: var(--color-muted); }
+      .ring-muted { --tw-ring-color: var(--color-muted); }
+      .bg-muted-foreground { background-color: var(--color-muted-foreground); }
+      .text-muted-foreground { color: var(--color-muted-foreground); }
+      .border-muted-foreground { border-color: var(--color-muted-foreground); }
+      .ring-muted-foreground { --tw-ring-color: var(--color-muted-foreground); }
+      .bg-input { background-color: var(--color-input); }
+      .text-input { color: var(--color-input); }
+      .border-input { border-color: var(--color-input); }
+      .ring-input { --tw-ring-color: var(--color-input); }
+      .bg-ring { background-color: var(--color-ring); }
+      .text-ring { color: var(--color-ring); }
+      .border-ring { border-color: var(--color-ring); }
+      .ring-ring { --tw-ring-color: var(--color-ring); }
+    </style>
+    <style>
+      .no-scrollbar::-webkit-scrollbar { display: none; }
+      .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+      [data-icon] {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        -webkit-mask-size: contain;
+        mask-size: contain;
+        -webkit-mask-repeat: no-repeat;
+        mask-repeat: no-repeat;
+        -webkit-mask-position: center;
+        mask-position: center;
+        background-color: currentColor;
+      }
+    </style>
+</head>
+<body>
+  <div class="app-container">
+    <!-- 顶部 App Bar -->
+    <header class="app-bar">
+      <div class="app-bar-title">预警中心</div>
+      <div class="app-bar-subtitle">共 6 条待处理</div>
+    </header>
+
+    <!-- 内容区域 -->
+    <main class="content">
+      <!-- 汇总卡片行 -->
+      <div class="summary-row">
+        <div class="summary-card urgent">
+          <div class="summary-card-label">提交问题</div>
+          <div class="summary-card-number">4</div>
+          <div class="summary-card-subtext">未交 / 补交</div>
+        </div>
+        <div class="summary-card warn">
+          <div class="summary-card-label">订正问题</div>
+          <div class="summary-card-number">3</div>
+          <div class="summary-card-subtext">待订 / 二订</div>
+        </div>
+      </div>
+
+      <!-- 筛选标签行 -->
+      <div class="filter-row">
+        <div class="filter-chip active">待处理 6</div>
+        <div class="filter-chip">🔴 紧急 2</div>
+        <div class="filter-chip">🟠 预警 3</div>
+        <div class="filter-chip">🟡 关注 1</div>
+        <div class="filter-chip">已处理 1</div>
+      </div>
+
+      <!-- 预警卡片列表 -->
+      <div class="alert-list">
+        <!-- 卡片 1 -->
+        <div class="alert-card urgent" data-dom-id="alert-card-1">
+          <div class="alert-top-row">
+            <div class="alert-student-info">
+              <div class="alert-student-name">王浩然</div>
+              <div class="alert-student-id">20260103</div>
+            </div>
+            <span class="severity-badge urgent">紧急</span>
+          </div>
+          <div class="alert-reason">连续 2 次数学缺交，下滑 18 分</div>
+          <span class="alert-category-tag missing">🔴 缺交预警</span>
+          <div class="alert-bottom-row">
+            <div class="alert-subject-info">
+              <span class="subject-tag">数学</span>
+              <span class="assignment-type">· 随堂测</span>
+            </div>
+            <span class="alert-time">今天 09:20</span>
+          </div>
+        </div>
+
+        <!-- 卡片 2 -->
+        <div class="alert-card urgent">
+          <div class="alert-top-row">
+            <div class="alert-student-info">
+              <div class="alert-student-name">赵子轩</div>
+              <div class="alert-student-id">20260107</div>
+            </div>
+            <span class="severity-badge urgent">紧急</span>
+          </div>
+          <div class="alert-reason">数学成绩连续下滑：92→75→68</div>
+          <span class="alert-category-tag score-drop">🔴 成绩下滑</span>
+          <div class="alert-bottom-row">
+            <div class="alert-subject-info">
+              <span class="subject-tag">数学</span>
+              <span class="assignment-type">· 月考</span>
+            </div>
+            <span class="alert-time">今天 08:15</span>
+          </div>
+        </div>
+
+        <!-- 卡片 3 -->
+        <div class="alert-card warn">
+          <div class="alert-top-row">
+            <div class="alert-student-info">
+              <div class="alert-student-name">刘雨萱</div>
+              <div class="alert-student-id">20260104</div>
+            </div>
+            <span class="severity-badge warn">预警</span>
+          </div>
+          <div class="alert-reason">语文作业待订正已超 3 天</div>
+          <span class="alert-category-tag correction">🟠 订正逾期</span>
+          <div class="alert-bottom-row">
+            <div class="alert-subject-info">
+              <span class="subject-tag">语文</span>
+              <span class="assignment-type">· 回家作业</span>
+            </div>
+            <span class="alert-time">昨天 16:30</span>
+          </div>
+        </div>
+
+        <!-- 卡片 4 -->
+        <div class="alert-card warn">
+          <div class="alert-top-row">
+            <div class="alert-student-info">
+              <div class="alert-student-name">吴佳怡</div>
+              <div class="alert-student-id">20260110</div>
+            </div>
+            <span class="severity-badge warn">预警</span>
+          </div>
+          <div class="alert-reason">英语作业未交，本周第 2 次</div>
+          <span class="alert-category-tag missing">🔴 缺交预警</span>
+          <div class="alert-bottom-row">
+            <div class="alert-subject-info">
+              <span class="subject-tag">英语</span>
+              <span class="assignment-type">· 回家作业</span>
+            </div>
+            <span class="alert-time">昨天 14:00</span>
+          </div>
+        </div>
+
+        <!-- 卡片 5 -->
+        <div class="alert-card warn">
+          <div class="alert-top-row">
+            <div class="alert-student-info">
+              <div class="alert-student-name">孙雨彤</div>
+              <div class="alert-student-id">20260112</div>
+            </div>
+            <span class="severity-badge warn">预警</span>
+          </div>
+          <div class="alert-reason">物理成绩较均值低 12 分</div>
+          <span class="alert-category-tag score-fluctuate">🟡 成绩波动</span>
+          <div class="alert-bottom-row">
+            <div class="alert-subject-info">
+              <span class="subject-tag">物理</span>
+              <span class="assignment-type">· 随堂测</span>
+            </div>
+            <span class="alert-time">2 天前</span>
+          </div>
+        </div>
+
+        <!-- 卡片 6 -->
+        <div class="alert-card watch">
+          <div class="alert-top-row">
+            <div class="alert-student-info">
+              <div class="alert-student-name">张明轩</div>
+              <div class="alert-student-id">20260101</div>
+            </div>
+            <span class="severity-badge watch">关注</span>
+          </div>
+          <div class="alert-reason">化学成绩小幅波动，关注即可</div>
+          <span class="alert-category-tag score-fluctuate">🟡 成绩波动</span>
+          <div class="alert-bottom-row">
+            <div class="alert-subject-info">
+              <span class="subject-tag">化学</span>
+              <span class="assignment-type">· 回家作业</span>
+            </div>
+            <span class="alert-time">3 天前</span>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- 底部导航栏 -->
+    <nav class="bottom-nav">
+      <div class="nav-item" data-dom-id="nav-dashboard">
+        <span class="nav-icon">📊</span>
+        <span>概览</span>
+      </div>
+      <div class="nav-item" data-dom-id="nav-assignments">
+        <span class="nav-icon">📝</span>
+        <span>作业</span>
+      </div>
+      <div class="nav-item active">
+        <span class="nav-icon">⚠️</span>
+        <span>预警</span>
+      </div>
+    </nav>
+  </div>
+
+    <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      background: var(--hw-bg);
+      color: var(--hw-text-primary);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    .app-container {
+      max-width: 420px;
+      margin: 0 auto;
+      min-height: 100vh;
+      background: var(--hw-bg);
+      position: relative;
+      padding-bottom: 80px; /* 底部导航高度 */
+    }
+
+    /* ===== 顶部 App Bar ===== */
+    .app-bar {
+      background: var(--hw-panel);
+      border-bottom: 1px solid var(--hw-border);
+      padding: 16px 16px 14px;
+      position: sticky;
+      top: 0;
+      z-index: 100;
+    }
+
+    .app-bar-title {
+      font-size: 20px;
+      font-weight: 600;
+      color: var(--hw-text-primary);
+      line-height: 1.3;
+    }
+
+    .app-bar-subtitle {
+      font-size: 13px;
+      color: var(--hw-text-muted);
+      margin-top: 2px;
+    }
+
+    /* ===== 内容区域 ===== */
+    .content {
+      padding: 12px;
+    }
+
+    /* ===== 汇总卡片行 ===== */
+    .summary-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .summary-card {
+      background: var(--hw-panel);
+      border-radius: var(--hw-radius-lg);
+      border: 1px solid var(--hw-border);
+      padding: 14px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .summary-card::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 4px;
+    }
+
+    .summary-card.urgent::before {
+      background: var(--hw-level-urgent);
+    }
+
+    .summary-card.warn::before {
+      background: var(--hw-level-warn);
+    }
+
+    .summary-card-label {
+      font-size: 13px;
+      color: var(--hw-text-muted);
+      margin-bottom: 6px;
+    }
+
+    .summary-card-number {
+      font-size: 32px;
+      font-weight: 700;
+      line-height: 1.1;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .summary-card.urgent .summary-card-number {
+      color: var(--hw-level-urgent);
+    }
+
+    .summary-card.warn .summary-card-number {
+      color: var(--hw-level-warn);
+    }
+
+    .summary-card-subtext {
+      font-size: 12px;
+      color: var(--hw-text-muted);
+      margin-top: 4px;
+    }
+
+    /* ===== 筛选标签行 ===== */
+    .filter-row {
+      background: var(--hw-panel-2);
+      border-radius: 10px;
+      padding: 3px;
+      display: flex;
+      gap: 2px;
+      margin-bottom: 14px;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+    }
+
+    .filter-row::-webkit-scrollbar {
+      display: none;
+    }
+
+    .filter-chip {
+      flex: 0 0 auto;
+      padding: 7px 12px;
+      font-size: 13px;
+      color: var(--hw-text-muted);
+      border-radius: 8px;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: all 0.2s;
+      font-weight: 500;
+    }
+
+    .filter-chip.active {
+      background: var(--hw-panel);
+      color: var(--hw-text-primary);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+    }
+
+    /* ===== 预警卡片列表 ===== */
+    .alert-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .alert-card {
+      background: var(--hw-panel);
+      border-radius: var(--hw-radius-lg);
+      border: 1px solid var(--hw-border);
+      padding: 14px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .alert-card::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 14px;
+      width: 4px;
+      height: 32px;
+      border-radius: 0 4px 4px 0;
+    }
+
+    .alert-card.urgent::before {
+      background: var(--hw-level-urgent);
+    }
+
+    .alert-card.warn::before {
+      background: var(--hw-level-warn);
+    }
+
+    .alert-card.watch::before {
+      background: var(--hw-level-watch);
+    }
+
+    .alert-top-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      padding-left: 10px;
+      margin-bottom: 10px;
+    }
+
+    .alert-student-info {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .alert-student-name {
+      font-size: 16px;
+      font-weight: 500;
+      color: var(--hw-text-primary);
+    }
+
+    .alert-student-id {
+      font-size: 12px;
+      color: var(--hw-text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .severity-badge {
+      font-size: 11px;
+      font-weight: 500;
+      padding: 3px 8px;
+      border-radius: var(--hw-radius-full);
+      line-height: 1.4;
+    }
+
+    .severity-badge.urgent {
+      background: rgba(255, 92, 92, 0.15);
+      color: var(--hw-level-urgent);
+    }
+
+    .severity-badge.warn {
+      background: rgba(255, 209, 102, 0.15);
+      color: var(--hw-level-warn);
+    }
+
+    .severity-badge.watch {
+      background: rgba(184, 161, 60, 0.15);
+      color: var(--hw-level-watch);
+    }
+
+    .alert-reason {
+      font-size: 14px;
+      color: var(--hw-text-primary);
+      line-height: 1.5;
+      padding-left: 10px;
+      margin-bottom: 10px;
+    }
+
+    .alert-category-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 500;
+      padding: 3px 8px;
+      border-radius: var(--hw-radius-full);
+      margin-left: 10px;
+      margin-bottom: 10px;
+    }
+
+    .alert-category-tag.missing {
+      background: rgba(255, 92, 92, 0.12);
+      color: var(--hw-level-urgent);
+    }
+
+    .alert-category-tag.correction {
+      background: rgba(255, 209, 102, 0.12);
+      color: var(--hw-level-warn);
+    }
+
+    .alert-category-tag.score-drop {
+      background: rgba(255, 92, 92, 0.12);
+      color: var(--hw-level-urgent);
+    }
+
+    .alert-category-tag.score-fluctuate {
+      background: rgba(184, 161, 60, 0.12);
+      color: var(--hw-level-watch);
+    }
+
+    .alert-bottom-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-left: 10px;
+    }
+
+    .alert-subject-info {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .subject-tag {
+      font-size: 11px;
+      color: var(--hw-text-muted);
+      background: var(--hw-panel-2);
+      padding: 3px 8px;
+      border-radius: var(--hw-radius-sm);
+      font-weight: 500;
+    }
+
+    .assignment-type {
+      font-size: 12px;
+      color: var(--hw-text-muted);
+    }
+
+    .alert-time {
+      font-size: 12px;
+      color: var(--hw-text-muted);
+    }
+
+    /* ===== 底部导航栏 ===== */
+    .bottom-nav {
+      position: fixed;
+      bottom: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 100%;
+      max-width: 420px;
+      background: var(--hw-panel);
+      border-top: 1px solid var(--hw-border);
+      display: flex;
+      padding: 8px 0 10px;
+      z-index: 100;
+    }
+
+    .nav-item {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      padding: 4px 0;
+      cursor: pointer;
+      color: var(--hw-text-muted);
+      font-size: 11px;
+      font-weight: 500;
+      transition: color 0.2s;
+    }
+
+    .nav-item.active {
+      color: var(--hw-accent);
+    }
+
+    .nav-icon {
+      font-size: 20px;
+      line-height: 1;
+    }
+  </style>
+    <script src="./nav.js" defer></script>
+</body>
+</html>

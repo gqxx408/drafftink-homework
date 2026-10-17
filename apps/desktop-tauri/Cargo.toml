@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 # 把 std 开在【构建依赖】里，才能让构建图里 schemars 用的那份 indexmap 带上 std、
 # 直接 emit has_std，消除 "struct takes 3 generic arguments but 2 supplied"。
 indexmap = { version = "1", features = ["std"] }
+uniffi_bindgen = "0.32"
 
 [dependencies]
 # Tauri v2 运行时（Windows 上自带 WebView2 运行时不额外打包 Chromium）。
@@ -46,6 +47,7 @@ chrono = { version = "0.4", features = ["std", "clock"] }
 # hub-p2p：libp2p 节点与信任闸门的类型（TrustedPeers 等）。
 hub-core = { workspace = true }
 hub-p2p = { workspace = true }
+uniffi = "0.32"
 
 # ── 集成测试（自 egui 桌面版 apps/desktop 迁入的内核路径 e2e）──
 # smoke.rs（11 步主链路冒烟）与 p2p_sync.rs（双节点 P2P 联调）打的都是

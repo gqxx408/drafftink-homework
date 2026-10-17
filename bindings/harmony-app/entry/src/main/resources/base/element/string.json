@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "作业统计鸿蒙端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "作业统计鸿蒙端主 Ability"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "作业统计"
+    }
+  ]
+}

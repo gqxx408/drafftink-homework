@@ -1,0 +1,1138 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>学生详情</title>
+    <style id="theme-vars">
+/* ============================================================
+ * 作业统计安卓端 - 品牌样式（沿用现有暗色设计系统）
+ * 设计原则：少读字、少点击、少纠错、看得清
+ * ============================================================ */
+
+:root {
+  /* ── 骨架色 ── */
+  --hw-bg: #14161a;
+  --hw-panel: #1c1f26;
+  --hw-panel-2: #232733;
+  --hw-border: #2c3140;
+  --hw-text-primary: #e6e8ee;
+  --hw-text-muted: #9aa3b2;
+  --hw-accent: #4c8dff;
+
+  /* ── 预警语义色（与预警分级一一对应，禁作装饰） ── */
+  --hw-level-urgent: #ff5c5c;   /* 🔴 紧急 */
+  --hw-level-warn: #ffd166;     /* 🟠 预警 */
+  --hw-level-watch: #b8a13c;    /* 🟡 关注（降饱和） */
+  --hw-level-ok: #8ce99a;       /* 🟢 已掌握/已处理 */
+
+  /* ── 错因语义色 ── */
+  --hw-cause-concept: #c77dff;
+  --hw-cause-compute: #4c8dff;
+  --hw-cause-read: #f4a261;
+  --hw-cause-careless: #9aa3b2;
+
+  /* ── 提交状态色 ── */
+  --hw-status-submitted: #8ce99a;   /* 已交 */
+  --hw-status-missing: #ff5c5c;     /* 未交 */
+  --hw-status-late: #ffd166;        /* 补交 */
+  --hw-status-exempt: #9aa3b2;      /* 免做 */
+
+  /* ── 订正状态色 ── */
+  --hw-correction-done: #8ce99a;      /* 已订正 */
+  --hw-correction-pending: #ffd166;   /* 待订正 */
+  --hw-correction-re: #ff5c5c;        /* 二次订正 */
+  --hw-correction-none: #9aa3b2;      /* 无需订正 */
+
+  /* ── 圆角 ── */
+  --hw-radius-sm: 4px;
+  --hw-radius-md: 8px;
+  --hw-radius-lg: 12px;
+  --hw-radius-xl: 14px;
+  --hw-radius-full: 9999px;
+
+  /* ── 间距 ── */
+  --hw-space-1: 4px;
+  --hw-space-2: 8px;
+  --hw-space-3: 12px;
+  --hw-space-4: 16px;
+  --hw-space-5: 20px;
+  --hw-space-6: 24px;
+  --hw-space-8: 32px;
+}
+
+/* ── 语义别名（供 apply-html-head-contract 使用） ── */
+:root {
+  --color-background: var(--hw-bg);
+  --color-foreground: var(--hw-text-primary);
+  --color-card: var(--hw-panel);
+  --color-card-foreground: var(--hw-text-primary);
+  --color-popover: var(--hw-panel);
+  --color-popover-foreground: var(--hw-text-primary);
+  --color-primary: var(--hw-accent);
+  --color-primary-foreground: #ffffff;
+  --color-muted: var(--hw-panel-2);
+  --color-muted-foreground: var(--hw-text-muted);
+  --color-border: var(--hw-border);
+  --color-input: var(--hw-border);
+  --color-ring: var(--hw-accent);
+  --color-success: var(--hw-level-ok);
+  --color-warning: var(--hw-level-warn);
+  --color-error: var(--hw-level-urgent);
+  --color-info: var(--hw-accent);
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-full: 9999px;
+}
+
+/* ── 字体系统 ── */
+:root {
+  --font-sans: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", monospace;
+}
+
+html {
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--hw-text-primary);
+  background: var(--hw-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ── 字号层级 ── */
+.text-display-lg {
+  font-size: 36px;
+  line-height: 44px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.text-display-md {
+  font-size: 28px;
+  line-height: 36px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.text-title-lg {
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+}
+
+.text-title-md {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 500;
+}
+
+.text-title-sm {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+}
+
+.text-body-lg {
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 400;
+}
+
+.text-body-md {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+}
+
+.text-body-sm {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+}
+
+.text-label-lg {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+}
+
+.text-label-md {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+}
+
+.text-label-sm {
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 500;
+}
+
+/* ── 等宽数字（tabular-nums） ── */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+/* ── 工具类 ── */
+.text-primary { color: var(--hw-text-primary); }
+.text-muted { color: var(--hw-text-muted); }
+.text-accent { color: var(--hw-accent); }
+.text-success { color: var(--hw-level-ok); }
+.text-warning { color: var(--hw-level-warn); }
+.text-error { color: var(--hw-level-urgent); }
+
+.bg-bg { background-color: var(--hw-bg); }
+.bg-panel { background-color: var(--hw-panel); }
+.bg-panel-2 { background-color: var(--hw-panel-2); }
+.bg-border { background-color: var(--hw-border); }
+
+.border-border { border-color: var(--hw-border); }
+
+/* 滚动条美化 */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--hw-border);
+  border-radius: 9999px;
+}
+
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.1/dist/index.global.js"></script>
+    <script src="https://unpkg.com/lucide@1.8.0/dist/umd/lucide.min.js"></script>
+    <style type="text/tailwindcss">
+  @theme inline {
+    --color-accent: var(--hw-accent);
+    --color-border: var(--hw-border);
+    --color-background: var(--hw-bg);
+    --color-foreground: var(--color-foreground);
+    --color-card: var(--color-card);
+    --color-card-foreground: var(--color-card-foreground);
+    --color-popover: var(--color-popover);
+    --color-popover-foreground: var(--color-popover-foreground);
+    --color-primary: var(--color-primary);
+    --color-primary-foreground: var(--color-primary-foreground);
+    --color-muted: var(--color-muted);
+    --color-muted-foreground: var(--color-muted-foreground);
+    --color-input: var(--color-input);
+    --color-ring: var(--color-ring);
+    --radius-sm: var(--hw-radius-sm);
+    --radius-md: var(--hw-radius-md);
+    --radius-lg: var(--hw-radius-lg);
+    --radius-xl: var(--hw-radius-xl);
+  }
+  @layer base {
+    body { background: var(--hw-bg); color: var(--hw-text-primary); }
+    td, th { @apply break-words; word-break: break-all; word-break: auto-phrase; }
+    th { @apply whitespace-nowrap; }
+  }
+    </style>
+    <style id="semantic-token-fallback">
+      .bg-accent { background-color: var(--hw-accent); }
+      .text-accent { color: var(--hw-accent); }
+      .border-accent { border-color: var(--hw-accent); }
+      .ring-accent { --tw-ring-color: var(--hw-accent); }
+      .bg-border { background-color: var(--hw-border); }
+      .text-border { color: var(--hw-border); }
+      .border-border { border-color: var(--hw-border); }
+      .ring-border { --tw-ring-color: var(--hw-border); }
+      .bg-background { background-color: var(--hw-bg); }
+      .text-background { color: var(--hw-bg); }
+      .border-background { border-color: var(--hw-bg); }
+      .ring-background { --tw-ring-color: var(--hw-bg); }
+      .bg-foreground { background-color: var(--color-foreground); }
+      .text-foreground { color: var(--color-foreground); }
+      .border-foreground { border-color: var(--color-foreground); }
+      .ring-foreground { --tw-ring-color: var(--color-foreground); }
+      .bg-card { background-color: var(--color-card); }
+      .text-card { color: var(--color-card); }
+      .border-card { border-color: var(--color-card); }
+      .ring-card { --tw-ring-color: var(--color-card); }
+      .bg-card-foreground { background-color: var(--color-card-foreground); }
+      .text-card-foreground { color: var(--color-card-foreground); }
+      .border-card-foreground { border-color: var(--color-card-foreground); }
+      .ring-card-foreground { --tw-ring-color: var(--color-card-foreground); }
+      .bg-popover { background-color: var(--color-popover); }
+      .text-popover { color: var(--color-popover); }
+      .border-popover { border-color: var(--color-popover); }
+      .ring-popover { --tw-ring-color: var(--color-popover); }
+      .bg-popover-foreground { background-color: var(--color-popover-foreground); }
+      .text-popover-foreground { color: var(--color-popover-foreground); }
+      .border-popover-foreground { border-color: var(--color-popover-foreground); }
+      .ring-popover-foreground { --tw-ring-color: var(--color-popover-foreground); }
+      .bg-primary { background-color: var(--color-primary); }
+      .text-primary { color: var(--color-primary); }
+      .border-primary { border-color: var(--color-primary); }
+      .ring-primary { --tw-ring-color: var(--color-primary); }
+      .bg-primary-foreground { background-color: var(--color-primary-foreground); }
+      .text-primary-foreground { color: var(--color-primary-foreground); }
+      .border-primary-foreground { border-color: var(--color-primary-foreground); }
+      .ring-primary-foreground { --tw-ring-color: var(--color-primary-foreground); }
+      .bg-muted { background-color: var(--color-muted); }
+      .text-muted { color: var(--color-muted); }
+      .border-muted { border-color: var(--color-muted); }
+      .ring-muted { --tw-ring-color: var(--color-muted); }
+      .bg-muted-foreground { background-color: var(--color-muted-foreground); }
+      .text-muted-foreground { color: var(--color-muted-foreground); }
+      .border-muted-foreground { border-color: var(--color-muted-foreground); }
+      .ring-muted-foreground { --tw-ring-color: var(--color-muted-foreground); }
+      .bg-input { background-color: var(--color-input); }
+      .text-input { color: var(--color-input); }
+      .border-input { border-color: var(--color-input); }
+      .ring-input { --tw-ring-color: var(--color-input); }
+      .bg-ring { background-color: var(--color-ring); }
+      .text-ring { color: var(--color-ring); }
+      .border-ring { border-color: var(--color-ring); }
+      .ring-ring { --tw-ring-color: var(--color-ring); }
+    </style>
+    <style>
+      .no-scrollbar::-webkit-scrollbar { display: none; }
+      .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+      [data-icon] {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        -webkit-mask-size: contain;
+        mask-size: contain;
+        -webkit-mask-repeat: no-repeat;
+        mask-repeat: no-repeat;
+        -webkit-mask-position: center;
+        mask-position: center;
+        background-color: currentColor;
+      }
+    </style>
+</head>
+<body>
+    <div class="app-container">
+        <!-- 顶部导航栏 -->
+        <header class="app-bar">
+            <div class="app-bar-back" data-dom-id="back-btn">←</div>
+            <div class="app-bar-title">学生详情</div>
+        </header>
+
+        <!-- 学生信息头部 -->
+        <section class="student-header">
+            <div class="student-name-row">
+                <div class="student-avatar">王</div>
+                <div class="student-name">王浩然</div>
+                <div class="severity-badge">🔴 紧急</div>
+            </div>
+            <div class="student-id">学号：20260103</div>
+
+            <!-- 统计卡片 -->
+            <div class="stats-row">
+                <div class="stat-card">
+                    <div class="stat-label">作业次数</div>
+                    <div class="stat-value">8</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-label">提交率</div>
+                    <div class="stat-value error">75%</div>
+                    <div class="stat-subtext">6/8</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-label">订正率</div>
+                    <div class="stat-value warning">50%</div>
+                    <div class="stat-subtext">3/6</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 订正追踪 -->
+        <section class="section">
+            <div class="section-header">
+                <div class="section-title">订正追踪</div>
+                <div class="section-more">查看全部</div>
+            </div>
+
+            <!-- 订正进度条 -->
+            <div class="correction-progress">
+                <div class="progress-bar">
+                    <div class="progress-segment done" style="width: 37.5%"></div>
+                    <div class="progress-segment pending" style="width: 25%"></div>
+                    <div class="progress-segment re-correction" style="width: 12.5%"></div>
+                    <div class="progress-segment none" style="width: 25%"></div>
+                </div>
+                <div class="progress-legend">
+                    <div class="legend-item">
+                        <span class="legend-dot done"></span>
+                        <span>已订正</span>
+                        <span class="legend-count">3</span>
+                    </div>
+                    <div class="legend-item">
+                        <span class="legend-dot pending"></span>
+                        <span>待订正</span>
+                        <span class="legend-count">2</span>
+                    </div>
+                    <div class="legend-item">
+                        <span class="legend-dot re-correction"></span>
+                        <span>二次订正</span>
+                        <span class="legend-count">1</span>
+                    </div>
+                    <div class="legend-item">
+                        <span class="legend-dot none"></span>
+                        <span>无需订正</span>
+                        <span class="legend-count">2</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 待订正列表 -->
+            <div class="pending-list">
+                <div class="pending-item">
+                    <div class="pending-item-icon">语</div>
+                    <div class="pending-item-content">
+                        <div class="pending-item-title">语文文言文练习</div>
+                        <div class="pending-item-meta">
+                            <span class="subject-tag">语文</span>
+                            <span class="correction-badge pending">待订正</span>
+                        </div>
+                    </div>
+                    <div class="pending-item-deadline overdue">逾期2天</div>
+                </div>
+                <div class="pending-item">
+                    <div class="pending-item-icon">英</div>
+                    <div class="pending-item-content">
+                        <div class="pending-item-title">英语完形填空</div>
+                        <div class="pending-item-meta">
+                            <span class="subject-tag">英语</span>
+                            <span class="correction-badge pending">待订正</span>
+                        </div>
+                    </div>
+                    <div class="pending-item-deadline today">今天到期</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 作业历史时间线 -->
+        <section class="timeline-section">
+            <div class="section-header">
+                <div class="section-title">作业历史</div>
+            </div>
+
+            <div class="timeline">
+                <!-- 第1条 -->
+                <div class="timeline-item" data-dom-id="assignment-history-1">
+                    <div class="timeline-date-col">
+                        <div class="timeline-date">10-06</div>
+                        <div class="timeline-subject">数学</div>
+                    </div>
+                    <div class="timeline-dot urgent"></div>
+                    <div class="timeline-content">
+                        <div class="timeline-info">
+                            <div class="timeline-title">数学单元测试</div>
+                            <div class="timeline-badges">
+                                <span class="submit-badge missing">未交</span>
+                                <span class="correction-badge none">无需订正</span>
+                            </div>
+                        </div>
+                        <div class="timeline-score dash">—</div>
+                    </div>
+                </div>
+
+                <!-- 第2条 -->
+                <div class="timeline-item">
+                    <div class="timeline-date-col">
+                        <div class="timeline-date">10-05</div>
+                        <div class="timeline-subject">语文</div>
+                    </div>
+                    <div class="timeline-dot warn"></div>
+                    <div class="timeline-content">
+                        <div class="timeline-info">
+                            <div class="timeline-title">语文文言文练习</div>
+                            <div class="timeline-badges">
+                                <span class="submit-badge submitted">已交</span>
+                                <span class="correction-badge pending">待订正</span>
+                            </div>
+                        </div>
+                        <div class="timeline-score tabular-nums">76</div>
+                    </div>
+                </div>
+
+                <!-- 第3条 -->
+                <div class="timeline-item">
+                    <div class="timeline-date-col">
+                        <div class="timeline-date">10-04</div>
+                        <div class="timeline-subject">英语</div>
+                    </div>
+                    <div class="timeline-dot urgent"></div>
+                    <div class="timeline-content">
+                        <div class="timeline-info">
+                            <div class="timeline-title">英语完形填空</div>
+                            <div class="timeline-badges">
+                                <span class="submit-badge submitted">已交</span>
+                                <span class="correction-badge re">二次订正</span>
+                            </div>
+                        </div>
+                        <div class="timeline-score tabular-nums">68</div>
+                    </div>
+                </div>
+
+                <!-- 第4条 -->
+                <div class="timeline-item">
+                    <div class="timeline-date-col">
+                        <div class="timeline-date">10-03</div>
+                        <div class="timeline-subject">物理</div>
+                    </div>
+                    <div class="timeline-dot urgent"></div>
+                    <div class="timeline-content">
+                        <div class="timeline-info">
+                            <div class="timeline-title">物理电学实验报告</div>
+                            <div class="timeline-badges">
+                                <span class="submit-badge missing">未交</span>
+                                <span class="correction-badge none">无需订正</span>
+                            </div>
+                        </div>
+                        <div class="timeline-score dash">—</div>
+                    </div>
+                </div>
+
+                <!-- 第5条 -->
+                <div class="timeline-item">
+                    <div class="timeline-date-col">
+                        <div class="timeline-date">10-02</div>
+                        <div class="timeline-subject">化学</div>
+                    </div>
+                    <div class="timeline-dot warn"></div>
+                    <div class="timeline-content">
+                        <div class="timeline-info">
+                            <div class="timeline-title">化学方程式配平</div>
+                            <div class="timeline-badges">
+                                <span class="submit-badge submitted">已交</span>
+                                <span class="correction-badge pending">待订正</span>
+                            </div>
+                        </div>
+                        <div class="timeline-score tabular-nums">72</div>
+                    </div>
+                </div>
+
+                <!-- 第6条 -->
+                <div class="timeline-item">
+                    <div class="timeline-date-col">
+                        <div class="timeline-date">09-30</div>
+                        <div class="timeline-subject">数学</div>
+                    </div>
+                    <div class="timeline-dot urgent"></div>
+                    <div class="timeline-content">
+                        <div class="timeline-info">
+                            <div class="timeline-title">月考数学</div>
+                            <div class="timeline-badges">
+                                <span class="submit-badge submitted">已交</span>
+                                <span class="correction-badge re">二次订正</span>
+                            </div>
+                        </div>
+                        <div class="timeline-score tabular-nums">68</div>
+                    </div>
+                </div>
+
+                <!-- 第7条 -->
+                <div class="timeline-item">
+                    <div class="timeline-date-col">
+                        <div class="timeline-date">09-28</div>
+                        <div class="timeline-subject">历史</div>
+                    </div>
+                    <div class="timeline-dot watch"></div>
+                    <div class="timeline-content">
+                        <div class="timeline-info">
+                            <div class="timeline-title">历史论述题</div>
+                            <div class="timeline-badges">
+                                <span class="submit-badge late">补交</span>
+                                <span class="correction-badge done">已订正</span>
+                            </div>
+                        </div>
+                        <div class="timeline-score tabular-nums">75</div>
+                    </div>
+                </div>
+
+                <!-- 第8条 -->
+                <div class="timeline-item">
+                    <div class="timeline-date-col">
+                        <div class="timeline-date">09-26</div>
+                        <div class="timeline-subject">地理</div>
+                    </div>
+                    <div class="timeline-dot ok"></div>
+                    <div class="timeline-content">
+                        <div class="timeline-info">
+                            <div class="timeline-title">地理填图练习</div>
+                            <div class="timeline-badges">
+                                <span class="submit-badge submitted">已交</span>
+                                <span class="correction-badge done">已订正</span>
+                            </div>
+                        </div>
+                        <div class="timeline-score tabular-nums">82</div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <div class="bottom-safe"></div>
+    </div>
+
+    <style>
+        /* ============================================================
+         * 设计系统变量
+         * ============================================================ */
+        :root {
+            --hw-bg: #14161a;
+            --hw-panel: #1c1f26;
+            --hw-panel-2: #232733;
+            --hw-border: #2c3140;
+            --hw-text-primary: #e6e8ee;
+            --hw-text-muted: #9aa3b2;
+            --hw-accent: #4c8dff;
+            --hw-level-ok: #8ce99a;
+            --hw-level-warn: #ffd166;
+            --hw-level-urgent: #ff5c5c;
+            --hw-radius-sm: 4px;
+            --hw-radius-md: 8px;
+            --hw-radius-lg: 12px;
+            --hw-radius-xl: 14px;
+            --hw-radius-full: 9999px;
+        }
+
+        /* ============================================================
+         * CSS Reset & Base
+         * ============================================================ */
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        html {
+            font-family: system-ui, "Microsoft YaHei", "PingFang SC", sans-serif;
+            font-size: 15px;
+            line-height: 1.5;
+            color: var(--hw-text-primary);
+            background: var(--hw-bg);
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+        }
+
+        body {
+            min-height: 100vh;
+            background: var(--hw-bg);
+            display: flex;
+            justify-content: center;
+        }
+
+        .app-container {
+            width: 100%;
+            max-width: 420px;
+            min-height: 100vh;
+            background: var(--hw-bg);
+            position: relative;
+        }
+
+        .tabular-nums {
+            font-variant-numeric: tabular-nums;
+            font-feature-settings: "tnum";
+        }
+
+        /* ============================================================
+         * 顶部导航栏
+         * ============================================================ */
+        .app-bar {
+            position: sticky;
+            top: 0;
+            z-index: 100;
+            height: 48px;
+            background: var(--hw-panel);
+            border-bottom: 1px solid var(--hw-border);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0 16px;
+        }
+
+        .app-bar-back {
+            position: absolute;
+            left: 16px;
+            width: 32px;
+            height: 32px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--hw-text-primary);
+            font-size: 20px;
+            cursor: pointer;
+            border-radius: var(--hw-radius-full);
+        }
+
+        .app-bar-back:active {
+            background: var(--hw-panel-2);
+        }
+
+        .app-bar-title {
+            font-size: 17px;
+            font-weight: 600;
+            color: var(--hw-text-primary);
+        }
+
+        /* ============================================================
+         * 学生信息头部
+         * ============================================================ */
+        .student-header {
+            background: var(--hw-panel);
+            padding: 16px;
+            border-bottom: 1px solid var(--hw-border);
+        }
+
+        .student-name-row {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 6px;
+        }
+
+        .student-avatar {
+            width: 40px;
+            height: 40px;
+            border-radius: var(--hw-radius-full);
+            background: var(--hw-panel-2);
+            color: var(--hw-accent);
+            font-size: 18px;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+
+        .student-name {
+            font-size: 22px;
+            font-weight: 700;
+            color: var(--hw-text-primary);
+            line-height: 1.3;
+        }
+
+        .severity-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 3px 8px;
+            background: rgba(255, 92, 92, 0.15);
+            color: var(--hw-level-urgent);
+            font-size: 12px;
+            font-weight: 500;
+            border-radius: var(--hw-radius-full);
+            margin-left: auto;
+        }
+
+        .student-id {
+            font-size: 13px;
+            color: var(--hw-text-muted);
+            margin-left: 52px;
+            margin-bottom: 14px;
+        }
+
+        /* 统计卡片行 */
+        .stats-row {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 8px;
+        }
+
+        .stat-card {
+            background: var(--hw-panel-2);
+            border-radius: 10px;
+            padding: 10px 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+
+        .stat-label {
+            font-size: 11px;
+            color: var(--hw-text-muted);
+            font-weight: 500;
+        }
+
+        .stat-value {
+            font-size: 20px;
+            font-weight: 700;
+            color: var(--hw-text-muted);
+            line-height: 1.2;
+        }
+
+        .stat-value.error {
+            color: var(--hw-level-urgent);
+        }
+
+        .stat-value.warning {
+            color: var(--hw-level-warn);
+        }
+
+        .stat-subtext {
+            font-size: 11px;
+            color: var(--hw-text-muted);
+        }
+
+        /* ============================================================
+         * 订正追踪区块
+         * ============================================================ */
+        .section {
+            margin-top: 12px;
+            background: var(--hw-panel);
+            padding: 16px;
+        }
+
+        .section-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 14px;
+        }
+
+        .section-title {
+            font-size: 16px;
+            font-weight: 600;
+            color: var(--hw-text-primary);
+        }
+
+        .section-more {
+            font-size: 13px;
+            color: var(--hw-text-muted);
+            cursor: pointer;
+        }
+
+        /* 订正进度条 */
+        .correction-progress {
+            margin-bottom: 16px;
+        }
+
+        .progress-bar {
+            height: 10px;
+            background: var(--hw-panel-2);
+            border-radius: var(--hw-radius-full);
+            overflow: hidden;
+            display: flex;
+            margin-bottom: 12px;
+        }
+
+        .progress-segment {
+            height: 100%;
+            transition: width 0.3s ease;
+        }
+
+        .progress-segment.done {
+            background: var(--hw-level-ok);
+        }
+
+        .progress-segment.pending {
+            background: var(--hw-level-warn);
+        }
+
+        .progress-segment.re-correction {
+            background: var(--hw-level-urgent);
+        }
+
+        .progress-segment.none {
+            background: var(--hw-text-muted);
+        }
+
+        .progress-legend {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 8px;
+        }
+
+        .legend-item {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 12px;
+            color: var(--hw-text-muted);
+        }
+
+        .legend-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: var(--hw-radius-full);
+            flex-shrink: 0;
+        }
+
+        .legend-dot.done { background: var(--hw-level-ok); }
+        .legend-dot.pending { background: var(--hw-level-warn); }
+        .legend-dot.re-correction { background: var(--hw-level-urgent); }
+        .legend-dot.none { background: var(--hw-text-muted); }
+
+        .legend-count {
+            margin-left: auto;
+            font-weight: 600;
+            color: var(--hw-text-primary);
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* 待订正列表 */
+        .pending-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .pending-item {
+            background: var(--hw-panel-2);
+            border-radius: var(--hw-radius-lg);
+            padding: 12px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .pending-item-icon {
+            width: 36px;
+            height: 36px;
+            border-radius: var(--hw-radius-md);
+            background: rgba(255, 209, 102, 0.15);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--hw-level-warn);
+            font-size: 14px;
+            font-weight: 600;
+            flex-shrink: 0;
+        }
+
+        .pending-item-content {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .pending-item-title {
+            font-size: 14px;
+            font-weight: 500;
+            color: var(--hw-text-primary);
+            margin-bottom: 4px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .pending-item-meta {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .subject-tag {
+            font-size: 11px;
+            padding: 1px 6px;
+            border-radius: var(--hw-radius-sm);
+            background: var(--hw-border);
+            color: var(--hw-text-muted);
+            font-weight: 500;
+        }
+
+        .correction-badge {
+            font-size: 11px;
+            padding: 1px 6px;
+            border-radius: var(--hw-radius-sm);
+            font-weight: 500;
+        }
+
+        .correction-badge.pending {
+            background: rgba(255, 209, 102, 0.15);
+            color: var(--hw-level-warn);
+        }
+
+        .correction-badge.re {
+            background: rgba(255, 92, 92, 0.15);
+            color: var(--hw-level-urgent);
+        }
+
+        .correction-badge.done {
+            background: rgba(140, 233, 154, 0.15);
+            color: var(--hw-level-ok);
+        }
+
+        .correction-badge.none {
+            background: rgba(154, 163, 178, 0.15);
+            color: var(--hw-text-muted);
+        }
+
+        .pending-item-deadline {
+            font-size: 11px;
+            margin-left: auto;
+            flex-shrink: 0;
+        }
+
+        .pending-item-deadline.overdue {
+            color: var(--hw-level-urgent);
+        }
+
+        .pending-item-deadline.today {
+            color: var(--hw-level-warn);
+        }
+
+        /* ============================================================
+         * 作业历史 - 时间线
+         * ============================================================ */
+        .timeline-section {
+            margin-top: 12px;
+            background: var(--hw-panel);
+            padding: 16px;
+            padding-bottom: 24px;
+        }
+
+        .timeline {
+            position: relative;
+            margin-top: 4px;
+        }
+
+        .timeline::before {
+            content: '';
+            position: absolute;
+            left: 64px;
+            top: 0;
+            bottom: 0;
+            width: 2px;
+            background: var(--hw-panel-2);
+            transform: translateX(-50%);
+        }
+
+        .timeline-item {
+            display: flex;
+            position: relative;
+            padding-bottom: 16px;
+        }
+
+        .timeline-item:last-child {
+            padding-bottom: 0;
+        }
+
+        .timeline-date-col {
+            width: 64px;
+            flex-shrink: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding-top: 2px;
+        }
+
+        .timeline-date {
+            font-size: 14px;
+            font-weight: 500;
+            color: var(--hw-text-primary);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .timeline-subject {
+            font-size: 11px;
+            color: var(--hw-text-muted);
+            margin-top: 2px;
+        }
+
+        .timeline-dot {
+            position: absolute;
+            left: 64px;
+            top: 6px;
+            width: 8px;
+            height: 8px;
+            border-radius: var(--hw-radius-full);
+            transform: translateX(-50%);
+            z-index: 1;
+            box-shadow: 0 0 0 3px var(--hw-panel);
+        }
+
+        .timeline-dot.urgent {
+            background: var(--hw-level-urgent);
+        }
+
+        .timeline-dot.warn {
+            background: var(--hw-level-warn);
+        }
+
+        .timeline-dot.watch {
+            background: #b8a13c;
+        }
+
+        .timeline-dot.ok {
+            background: var(--hw-level-ok);
+        }
+
+        .timeline-content {
+            flex: 1;
+            margin-left: 16px;
+            min-width: 0;
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 8px;
+        }
+
+        .timeline-info {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .timeline-title {
+            font-size: 14px;
+            font-weight: 500;
+            color: var(--hw-text-primary);
+            margin-bottom: 6px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .timeline-badges {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+
+        .submit-badge {
+            font-size: 11px;
+            padding: 1px 6px;
+            border-radius: var(--hw-radius-sm);
+            font-weight: 500;
+        }
+
+        .submit-badge.submitted {
+            background: rgba(140, 233, 154, 0.15);
+            color: var(--hw-level-ok);
+        }
+
+        .submit-badge.missing {
+            background: rgba(255, 92, 92, 0.15);
+            color: var(--hw-level-urgent);
+        }
+
+        .submit-badge.late {
+            background: rgba(255, 209, 102, 0.15);
+            color: var(--hw-level-warn);
+        }
+
+        .timeline-score {
+            font-size: 16px;
+            font-weight: 500;
+            color: var(--hw-text-primary);
+            font-variant-numeric: tabular-nums;
+            flex-shrink: 0;
+            padding-top: 1px;
+        }
+
+        .timeline-score.dash {
+            color: var(--hw-text-muted);
+        }
+
+        /* 底部安全区 */
+        .bottom-safe {
+            height: 20px;
+        }
+    </style>
+    <script src="./nav.js" defer></script>
+</body>
+</html>

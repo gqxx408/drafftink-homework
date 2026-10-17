@@ -1,0 +1,15 @@
+{
+  "app": {
+    "bundleName": "com.drafftink.homework",
+    "vendor": "drafftink",
+    "versionCode": 1000000,
+    "versionName": "1.0.0",
+    "minAPIVersion": 12,
+    "targetAPIVersion": 12,
+    // ⚠️ 必须是 Release/Beta/Canary + 数字，如 "Release1"，不能只写 "Release"
+    "apiReleaseType": "Release1",
+    // ⚠️ icon 与 label 是 schema 必填项，指向 AppScope/resources/ 下的资源
+    "icon": "$media:app_icon",
+    "label": "$string:app_name"
+  }
+}

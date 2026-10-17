@@ -1,0 +1,5 @@
+{
+  "name": "libhomework_harmony_napi.so",
+  "version": "1.0.0",
+  "description": "homework-core 鸿蒙 NAPI 绑定"
+}

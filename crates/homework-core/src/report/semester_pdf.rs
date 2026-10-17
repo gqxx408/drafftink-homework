@@ -31,6 +31,19 @@ const MARGIN: f32 = 48.0;
 /// 雷达图最大半径（pt）
 const RADAR_R: f32 = 110.0;
 
+/// 教师寄语区在页面上的纵向预算（pt，均以「页面顶部往下量」计）。
+///
+/// 寄语不可能无限往下堆：家长签字栏最多让到 `FOOTER_TOP_MAX`（再往下就贴页底了），
+/// 所以寄语起点夹在 `COMMENT_TOP_MIN ~ COMMENT_TOP_MAX`，正文最多 4 行。
+const COMMENT_TOP_MIN: f32 = 600.0;
+const COMMENT_TOP_MAX: f32 = 620.0;
+/// 寄语行高（pt）
+const COMMENT_LINE_H: f32 = 16.0;
+/// 家长签字栏能下的最大位置（pt）
+const FOOTER_TOP_MAX: f32 = 720.0;
+/// 寄语正文最多画几行（3 行正文 + 1 行省略号，超出截断）
+const COMMENT_MAX_LINES: usize = 4;
+
 /// 把"从页面顶部往下量"的距离换算成 PDF 的真实 y（原点在左下，y 向上）。
 /// 所有元素统一调用它，避免屏幕/PDF 两种 y 习惯混用造成翻转。
 pub fn y_from_top(top_offset: f32) -> f32 {
@@ -103,6 +116,9 @@ pub struct SemesterReport {
     pub assignments: Vec<AssignmentScoreRow>,
     /// 注意事项（每条一个 "-" 点）。为空时整块省略（连标题都不画）。
     pub warnings: Vec<String>,
+    /// 教师寄语：老师手写的那段话，报告里唯一「由人写」的内容。
+    /// 为空时整块省略（连「教师寄语」标题都不画）——没写的学生不印空框。
+    pub teacher_comment: String,
     /// 成绩趋势数据（日期，百分制分数），供后续扩展使用，本期不强制绘制
     #[allow(dead_code)]
     pub trend_data: Vec<(String, f32)>,
@@ -221,7 +237,9 @@ impl SemesterReport {
         self.draw_detail_table(&layer, font, 480.0)?;
 
         // ---------- 7. 注意事项（空则整块省略，包括标题）----------
+        // 顺带把「下一个块从哪儿开始」算出来：注意事项条数不定，寄语不能钉死在固定位置。
         let warnings = self.effective_warnings();
+        let mut next_block_top = COMMENT_TOP_MIN;
         if !warnings.is_empty() {
             self.hline(&layer, MARGIN, content_right, y_from_top(562.0))?;
             self.text(&layer, font, "注意事项", 13.0, MARGIN, y_from_top(570.0), &accent())?;
@@ -241,16 +259,45 @@ impl SemesterReport {
                 )?;
                 warn_y -= 14.0;
             }
+            next_block_top = 584.0 + 14.0 * (1.0 + warnings.len() as f32) + 18.0;
         }
 
-        // ---------- 8. 家长签字栏 ----------
+        // ---------- 7.5 教师寄语（老师手写；空则整块省略，连标题都不画）----------
+        // 位置跟着注意事项往下顺延（上下界夹住），寄语写满 4 行也不会撞到签字栏。
+        let comment_lines = self.comment_lines();
+        let comment_top = next_block_top.clamp(COMMENT_TOP_MIN, COMMENT_TOP_MAX);
+        if !comment_lines.is_empty() {
+            self.hline(&layer, MARGIN, content_right, y_from_top(comment_top - 12.0))?;
+            self.text(
+                &layer,
+                font,
+                "教师寄语",
+                13.0,
+                MARGIN,
+                y_from_top(comment_top),
+                &accent(),
+            )?;
+            let mut comment_y = y_from_top(comment_top + 20.0);
+            for line in &comment_lines {
+                self.text(&layer, font, line, 11.0, MARGIN, comment_y, &dark())?;
+                comment_y -= COMMENT_LINE_H;
+            }
+        }
+
+        // ---------- 8. 家长签字栏（寄语占了几行就往下顺延，别撞版）----------
+        let mut footer_top = 660.0f32;
+        if !comment_lines.is_empty() {
+            footer_top = footer_top
+                .max(comment_top + 20.0 + comment_lines.len() as f32 * COMMENT_LINE_H + 18.0)
+                .min(FOOTER_TOP_MAX);
+        }
         self.text(
             &layer,
             font,
             "家长签字：________________    日期：____________",
             11.0,
             MARGIN,
-            y_from_top(660.0),
+            y_from_top(footer_top),
             &dark(),
         )?;
         self.text(
@@ -259,7 +306,7 @@ impl SemesterReport {
             "· 本报告由 作业统计系统 自动生成 ·",
             8.0,
             MARGIN,
-            y_from_top(670.0),
+            y_from_top(footer_top + 10.0),
             &grey(),
         )?;
 
@@ -267,6 +314,24 @@ impl SemesterReport {
     }
 
     // ---- 内部工具方法 ----
+
+    /// 教师寄语在 PDF 里实际要画的几行（空评语 → 空 `Vec`，调用方据此整块省略）。
+    ///
+    /// 版式是固定的，所以寄语有 [`COMMENT_MAX_LINES`] 行预算：超长评语宁可截尾
+    /// （末行补一个「…」），也不能把家长签字栏挤出页面范围。
+    fn comment_lines(&self) -> Vec<String> {
+        if self.teacher_comment.trim().is_empty() {
+            return Vec::new();
+        }
+        let width = PAGE_W - MARGIN * 2.0;
+        let all = Self::wrap_lines(&self.teacher_comment, 11.0, width);
+        if all.len() <= COMMENT_MAX_LINES {
+            return all;
+        }
+        let mut lines: Vec<String> = all.into_iter().take(COMMENT_MAX_LINES - 1).collect();
+        lines.push("…".to_string());
+        lines
+    }
 
     /// 写一行文字。`x/y` 为 pt（`y_from_top` 的结果），内部换算成 Mm。
     /// `use_text` 总是左对齐，y 为基线位置。
@@ -300,21 +365,12 @@ impl SemesterReport {
         Ok(())
     }
 
-    /// 按给定宽度对中文/英文混合文本自动换行并逐行写出（pt 单位）。
+    /// 按给定宽度切分文本**但不绘制**，返回各行。
+    ///
+    /// 抽出来是因为「先算要占几行、再决定家长签字栏移哪儿」也需要在不落笔的情况下
+    /// 知道行数；两处共用同一个函数，才不会一个按 40 字换行、一个按 45 字换行。
     /// 估算规则：每个全角(CJK)字符宽 ≈ 字号(pt)，半角字符按一半算。
-    #[allow(clippy::too_many_arguments)]
-    fn draw_wrapped(
-        &self,
-        layer: &PdfLayerReference,
-        font: &IndirectFontRef,
-        s: &str,
-        size: f32,
-        x: f32,
-        y: f32,
-        width_pt: f32,
-        line_h: f32,
-        color: &Color,
-    ) -> anyhow::Result<()> {
+    fn wrap_lines(s: &str, size: f32, width_pt: f32) -> Vec<String> {
         let mut lines: Vec<String> = Vec::new();
         let mut cur = String::new();
         for ch in s.chars() {
@@ -331,7 +387,24 @@ impl SemesterReport {
         if !cur.is_empty() {
             lines.push(cur);
         }
+        lines
+    }
 
+    /// 按给定宽度对中文/英文混合文本自动换行并逐行写出（pt 单位）。
+    #[allow(clippy::too_many_arguments)]
+    fn draw_wrapped(
+        &self,
+        layer: &PdfLayerReference,
+        font: &IndirectFontRef,
+        s: &str,
+        size: f32,
+        x: f32,
+        y: f32,
+        width_pt: f32,
+        line_h: f32,
+        color: &Color,
+    ) -> anyhow::Result<()> {
+        let lines = Self::wrap_lines(s, size, width_pt);
         let mut yy = y;
         for (i, line) in lines.iter().enumerate() {
             self.text(layer, font, line, size, x, yy, color)?;
@@ -983,6 +1056,9 @@ mod tests {
                 },
             ],
             warnings: vec!["第 3 单元错题较多，建议假期重点复习".into(), "有 2 次补交记录，下次注意按时完成".into()],
+            // 样本里带上一段真实长度的寄语，好让排版自检看到「带寄语」的样子
+            teacher_comment: "这个学期你在背诵和运算上都稳住了，错题本也坚持得很好；"
+                .into(),
             trend_data: Vec::new(),
         }
     }
@@ -1123,6 +1199,7 @@ mod tests {
             ],
             assignments: Vec::new(),
             warnings: vec!["示例注意事项：请保持作业节奏。".into()],
+            teacher_comment: String::new(),
             trend_data: Vec::new(),
         }
     }

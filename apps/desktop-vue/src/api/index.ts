@@ -25,6 +25,8 @@ export {
   exportGradesXlsx,
   exportSemesterPdf,
   revealPath,
+  getTeacherComment,
+  saveTeacherComment,
   getCorrectionSummary,
   ackWarning,
   p2pStatus,

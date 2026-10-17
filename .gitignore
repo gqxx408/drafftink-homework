@@ -94,3 +94,15 @@ apps/desktop-tauri/gen/schemas/
 
 # local test sample sheet - not tracked
 test.xlsx
+
+# ── Android 签名密钥：绝不入库 ──
+# 签名密钥泄漏 = 别人能伪造你的App 更新包。
+# 这两条必须在，任何人新增 keystore 时都会被拦住。
+*.jks
+*.keystore
+
+# Gradle / 构建产物
+bindings/android/.gradle/
+bindings/android/build/
+bindings/android/app/build/
+bindings/android/local.properties

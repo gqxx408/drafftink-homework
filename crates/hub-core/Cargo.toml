@@ -4,16 +4,40 @@ version = "0.1.0"
 edition = "2021"
 description = "校本教学套件的数据核心：领域模型、规则引擎、鉴权与 SQLite 存储。"
 
+[features]
+# `store` = SQLite 中枢存储（`SqliteStore` / hub.db 迁移）。
+#它由可选依赖 `sqlx` 自动提供同名 feature，这里只声明 default。
+#
+# ⚠️ 为什么它是 feature 而不是硬依赖（2026-10-03，提示词跨平台 FFI 改造）：
+# `warning_model`（预警数学，全项目**唯一判定源**）**完全不需要数据库**，
+# 但硬依赖 sqlx 会把它拖进移动端——而移动端用 rusqlite，
+# 两个 `libsqlite3-sys` 都要链接符号 `sqlite3`，同一二进制不能共存，
+# 结果就是「移动端没法复用预警判定，只能抄一份」= 双判定源。
+#
+# 所以：判定相关的消费方（`homework-domain`）用 `default-features = false`，
+# 只拿纯数学；需要中枢存储的（桌面端、hub-api、hub-p2p）用默认 feature。
+#
+# `jwt`：启用 jsonwebtoken（HS256 鉴权）。移动端 FFI 绑定用 default-features=false
+# 关掉它，避免把 ring（C/asm）拉进交叉编译。
+default = ["sqlx", "jwt"]
+
+# 启用 jsonwebtoken（HS256 鉴权）。关掉后 hub-core 不再依赖 jsonwebtoken/ring，
+# 供移动端 FFI 绑定（ohos / android-uniffi）的 default-features=false 构建使用。
+jwt = ["jsonwebtoken"]
+
 [dependencies]
 anyhow = { workspace = true }
 async-trait = "0.1"
 bcrypt = "0.15"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 flate2 = "1" # gzip 压缩过期日志（log -> log.gz）
-jsonwebtoken = "9"
+# JWT（HS256 签发/验证）。**optional**：移动端（ohos/android-uniffi）用
+# `default-features = false` 编译 hub-core，不拉 jsonwebtoken → 不拉 ring（C/asm 密码库），
+# 因为移动端交叉编译 ring 极痛且 JWT 鉴权只在桌面/P2P 服务端路径用到。
+# 桌面端/hub-api/hub-p2p 走默认 feature（含 jwt），行为不变。
+jsonwebtoken = { version = "9", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
-sqlx = { version = "0.7", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "migrate", "macros"] }
 thiserror = { workspace = true }
 tokio = { version = "1", features = ["sync", "time", "rt"] }
 tracing = "0.1"
@@ -21,7 +45,14 @@ tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "registry", "fmt", "time", "json"] }
 uuid = { version = "1", features = ["v4"] }
 
+# 只有开了 `store` 才链sqlx（见上方 features 说明）。
+# 关掉它时本 crate 只剩纯领域模型 + 规则引擎，零 I/O 依赖。
+sqlx = { version = "0.7", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "migrate", "macros"], optional = true }
+
 [dev-dependencies]
 proptest = "1" # 对 warning_model 做属性测试（不 panic / 不变式）
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "macros"] }
+# 注意：store 相关的单测靠 `default = ["store"]` 拿到 sqlx。
+# 若哪天要测「关掉 store 也能编译」，用 `cargo test --no-default-features --lib`，
+# 但那批用例会因缺 `SqliteStore` 而编不过——那时应把它们 `#[cfg(feature = "store")]` 起来。

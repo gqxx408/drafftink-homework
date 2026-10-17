@@ -1,0 +1,55 @@
+[package]
+name = "homework-android-uniffi"
+version = "0.1.0"
+edition = "2021"
+description = "UniFFI 绑定层：把 Core 暴露给 Android/Kotlin。只做 FFI 边界与调度，不含任何判定逻辑"
+publish = false
+
+[lib]
+# cdylib → Android 能加载 libhomework_android_uniffi.so；
+# rlib → 桌面端能直接跑单测（FFI 边界验证不必真机）
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# ⚠️ 依赖方向必须严格向下，**绝不能**依赖 homework-core（它带 sqlx）：
+# 移动端用 redb（纯 Rust 嵌入式 KV，零 C、零 libsqlite3-sys），与桌面端
+# sqlx 的 libsqlite3-sys 0.26 **不再有符号冲突**——这正是当初本 crate 被
+# 排除在 workspace 之外的唯一原因；改用 redb 后该冲突已消解（见根 Cargo.toml）。
+homework-ports = { path = "../../crates/homework-ports" }
+homework-domain = { path = "../../crates/homework-domain" }
+homework-storage-sqlite = { path = "../../crates/homework-storage-sqlite" }
+# WorkType 等预警模型来自 hub-core（经 domain 传递可达）。
+# `default-features = false` 关掉它的 `sqlx` feature —— 理由同上。
+hub-core = { path = "../../crates/hub-core", default-features = false }
+
+uniffi = { version = "0.32", features = ["build"] }
+
+# 单例 runtime（提示词 §2.2：不每次调用新建）
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+# CancellationToken：提示词 §4 要求「取消不自动传播」，需协作式取消原语
+tokio-util = { version = "0.7", features = ["rt"] }
+# 事件时间戳的 RFC3339 格式化
+chrono = { version = "0.4", features = ["std"] }
+# 日志门面。Android 上接 android_logger，桌面回落 eprintln!
+log = "0.4"
+# judge-fingerprint binary 需要（算指纹）
+sha2 = "0.10"
+anyhow = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Android 侧日志输出（提示词 §6：attach 正确、初始化失败不阻启动）
+android_logger = "0.13"
+
+[build-dependencies]
+# 用来生成 Kotlin 绑定。它是 library 而非 binary（0.32 没有 [[bin]]，
+# 也没有 uniffi_bindgen_main! 宏），所以由 build.rs 直接调BindgenLoader。
+uniffi_bindgen = "0.32"
+# uniffi_bindgen 的路径类型是 camino::Utf8PathBuf（只接受 UTF-8 路径）
+camino = "1"
+anyhow = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tempfile = "3"
+# 端到端测试用 redb 原语直读库核对落库结果（不能只信 getAlerts 的返回）。
+sha2 = "0.10"

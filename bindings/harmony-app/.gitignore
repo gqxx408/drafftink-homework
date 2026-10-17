@@ -1,0 +1,23 @@
+# ── 签名材料（敏感，勿提交） ──────────────────────────────
+# HarmonyOS 签名三件套由 DevEco「自动生成签名」或手动导出产生，
+# 内含私钥与密码，一旦入库即视为泄露。
+*.p12
+*.p7b
+*.cer
+*.keystore
+
+# ── 构建产物 ────────────────────────────────────────────
+# libhomework_harmony_napi.so 由 bindings/harmony-napi 的 cargo build 产出，
+# 是构建产物不是源文件，按 ABI 目录拷贝进来即可。
+entry/libs/
+
+# ── IDE / hvigor 缓存 ───────────────────────────────────
+.hvigor/
+.idea/
+oh_modules/
+entry/oh-package-lock.json5
+local.properties
+
+# ── 其它 ────────────────────────────────────────────────
+node_modules/
+*.log

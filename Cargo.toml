@@ -19,7 +19,39 @@
 resolver = "2"
 members = ["crates/*", "apps/*"]
 # 阶段 1 的 Vue 前端不是 Rust crate，必须排除，否则 cargo 会因找不到 Cargo.toml 而报错。
-exclude = ["apps/desktop-vue"]
+#
+# ⚠️ `crates/homework-storage-sqlite` 现状（2026-10-07 改为 redb 后）：
+# 它现在用 **redb**（纯 Rust 嵌入式 KV，零 C、零 libsqlite3-sys），
+# 与桌面端 sqlx 的 `libsqlite3-sys 0.26` **不再有符号冲突**。
+# 本 crate 仍排除在 workspace 之外，原因：
+#   1) 它的跨 driver 对拍测试（tests/cross_driver_parity.rs）需要桌面侧
+#      先写黄金文件（verify-parity.sh），不适合进 `cargo test --workspace`
+#      的常规流程（缺黄金会直接失败）；
+#   2) 提示词 §8 架构上让「移动端 driver」与桌面端隔离，避免污染桌面构建。
+# 共享的是 `homework-ports` 的 trait 与 `homework-domain` 的判定函数，不是 driver。
+#
+# 验证移动侧（redb）要单独进它自己的目录跑：
+#   cd crates/homework-storage-sqlite && cargo test
+#
+# ── `bindings/android-uniffi` 同样必须排除 ──
+# 它链 uniffi（Android 专属），且只面向 Android，桌面构建既用不上也不该编译它。
+# （存储已改 redb，不再有 libsqlite3-sys 冲突；此处排除纯粹是平台/§8 原因。）
+# 提示词 §8 要求「core 依赖树不含 android/jni/napi/ohos（除 bridge）」——
+# 放进 workspace 会让整体依赖树也带上 uniffi，污染桌面构建。验证移动侧：
+#   cd bindings/android-uniffi && cargo test
+#
+# ── `bindings/harmony-napi` 同样必须排除 ──
+# 它链 napi-ohos（鸿蒙 NEXT 专属，aarch64-unknown-linux-ohos），桌面/Android
+# 构建都不该编它。（存储已改 redb，不再有 libsqlite3-sys 冲突；此处排除是平台原因。）
+# 验证鸿蒙侧（需 OHOS NDK + 网络拉 napi-ohos）：
+#   cd bindings/harmony-napi && cargo build --target aarch64-unknown-linux-ohos
+exclude = [
+  "apps/desktop-vue",
+  "crates/homework-storage-sqlite",
+  "bindings/android-uniffi",
+  "bindings/harmony-napi",
+]
+# 日常构建：根目录 `cargo build` 只编桌面端（default-members）。
 default-members = ["apps/desktop-tauri"]
 
 [workspace.package]
@@ -33,6 +65,12 @@ hub-sdk = { path = "crates/hub-sdk" }
 hub-p2p = { path = "crates/hub-p2p" }
 # 阶段 0 抽出的 UI 无关内核（egui 桌面端与 Tauri/Vue 桌面端共用）。
 homework-core = { path = "crates/homework-core" }
+# 平台无关端口 + 跨 FFI 稳定 DTO（提示词「预警核心跨平台 FFI」S1 阶段）。
+# 依赖方向恒为 core → ports → （无 I/O）；ports 不得反向依赖 core。
+homework-ports = { path = "crates/homework-ports" }
+# 预警领域层：快照合并 + 唯一判定源。**零 driver 依赖**，
+# 故桌面 sqlx 与移动 rusqlite 这两个互斥 driver 能共用同一份判定逻辑。
+homework-domain = { path = "crates/homework-domain" }
 
 # 版本在各成员间本就一致的"无特征分歧"依赖，顺手收拢。
 # 注意：tokio / serde / chrono / sqlx **没有**收拢——它们各成员的 feature

@@ -1,0 +1,213 @@
+{
+  "data": [
+    {
+      "id": "page-dashboard",
+      "title": "首页概览",
+      "type": "page",
+      "version": 1,
+      "createdAt": 1760000000000,
+      "canvasData": {
+        "x": 0,
+        "y": 0,
+        "group": 0,
+        "layoutSnapshot": {
+          "version": 1,
+          "contentHeight": 1238,
+          "viewportWidth": 375,
+          "sourceHash": "fnv1a-5406d55d",
+          "measuredAt": 1791457334093
+        }
+      },
+      "devMetadata": {
+        "htmlSrc": "pages/dashboard.html",
+        "interactions": [
+          {
+            "domId": "nav-assignments",
+            "targetPageId": "page-assignment-list",
+            "hideEdge": true,
+            "transitionLabel": "作业"
+          },
+          {
+            "domId": "nav-alerts",
+            "targetPageId": "page-alerts",
+            "hideEdge": true,
+            "transitionLabel": "预警"
+          },
+          {
+            "domId": "card-student-1",
+            "targetPageId": "page-student-detail",
+            "transitionLabel": "查看学生"
+          },
+          {
+            "domId": "btn-view-all",
+            "targetPageId": "page-alerts",
+            "transitionLabel": "查看全部"
+          }
+        ]
+      }
+    },
+    {
+      "id": "page-assignment-list",
+      "title": "作业列表",
+      "type": "page",
+      "version": 1,
+      "createdAt": 1760000000001,
+      "canvasData": {
+        "x": 0,
+        "y": 470,
+        "group": 0,
+        "layoutSnapshot": {
+          "version": 1,
+          "contentHeight": 812,
+          "viewportWidth": 375,
+          "sourceHash": "fnv1a-3dc63128",
+          "measuredAt": 1791457334093
+        }
+      },
+      "devMetadata": {
+        "htmlSrc": "pages/assignment-list.html",
+        "interactions": [
+          {
+            "domId": "back-btn",
+            "targetPageId": "page-dashboard",
+            "hideEdge": true,
+            "transitionLabel": "返回"
+          },
+          {
+            "domId": "nav-dashboard",
+            "targetPageId": "page-dashboard",
+            "hideEdge": true,
+            "transitionLabel": "概览"
+          },
+          {
+            "domId": "nav-alerts",
+            "targetPageId": "page-alerts",
+            "hideEdge": true,
+            "transitionLabel": "预警"
+          },
+          {
+            "domId": "assignment-1",
+            "targetPageId": "page-assignment-detail",
+            "transitionLabel": "查看详情"
+          }
+        ]
+      }
+    },
+    {
+      "id": "page-assignment-detail",
+      "title": "作业详情",
+      "type": "page",
+      "version": 1,
+      "createdAt": 1760000000002,
+      "canvasData": {
+        "x": 169,
+        "y": 526,
+        "group": 0,
+        "layoutSnapshot": {
+          "version": 1,
+          "contentHeight": 1305,
+          "viewportWidth": 375,
+          "sourceHash": "fnv1a-acdee628",
+          "measuredAt": 1791457334093
+        }
+      },
+      "devMetadata": {
+        "htmlSrc": "pages/assignment-detail.html",
+        "interactions": [
+          {
+            "domId": "back-btn",
+            "targetPageId": "page-assignment-list",
+            "hideEdge": true,
+            "transitionLabel": "返回"
+          },
+          {
+            "domId": "student-row-1",
+            "targetPageId": "page-student-detail",
+            "transitionLabel": "学生详情"
+          },
+          {
+            "domId": "student-row-3",
+            "targetPageId": "page-student-detail",
+            "transitionLabel": "学生详情"
+          }
+        ]
+      }
+    },
+    {
+      "id": "page-student-detail",
+      "title": "学生详情",
+      "type": "page",
+      "version": 1,
+      "createdAt": 1760000000003,
+      "canvasData": {
+        "x": 338,
+        "y": 0,
+        "group": 0,
+        "layoutSnapshot": {
+          "version": 1,
+          "contentHeight": 1135,
+          "viewportWidth": 375,
+          "sourceHash": "fnv1a-3edd27f3",
+          "measuredAt": 1791457334093
+        }
+      },
+      "devMetadata": {
+        "htmlSrc": "pages/student-detail.html",
+        "interactions": [
+          {
+            "domId": "back-btn",
+            "targetPageId": "page-assignment-detail",
+            "hideEdge": true,
+            "transitionLabel": "返回"
+          }
+        ]
+      }
+    },
+    {
+      "id": "page-alerts",
+      "title": "预警中心",
+      "type": "page",
+      "version": 1,
+      "createdAt": 1760000000004,
+      "canvasData": {
+        "x": 169,
+        "y": 0,
+        "group": 0,
+        "layoutSnapshot": {
+          "version": 1,
+          "contentHeight": 1431,
+          "viewportWidth": 375,
+          "sourceHash": "fnv1a-b71f3ee7",
+          "measuredAt": 1791457334093
+        }
+      },
+      "devMetadata": {
+        "htmlSrc": "pages/alerts.html",
+        "interactions": [
+          {
+            "domId": "nav-dashboard",
+            "targetPageId": "page-dashboard",
+            "hideEdge": true,
+            "transitionLabel": "概览"
+          },
+          {
+            "domId": "nav-assignments",
+            "targetPageId": "page-assignment-list",
+            "hideEdge": true,
+            "transitionLabel": "作业"
+          },
+          {
+            "domId": "alert-card-1",
+            "targetPageId": "page-student-detail",
+            "transitionLabel": "查看学生"
+          }
+        ]
+      }
+    }
+  ],
+  "config": {
+    "autoLayout": true,
+    "deviceType": "mobile",
+    "projectName": "作业统计安卓端UI设计"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "libhomework_harmony_napi.so",
+  "version": "1.0.0",
+  "description": "homework-core 鸿蒙 NAPI 绑定（由 bindings/harmony-napi 生成）",
+  "main": "index.d.ts",
+  "author": "drafftink",
+  "license": "MIT",
+  "types": "index.d.ts"
+}

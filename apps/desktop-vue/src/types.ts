@@ -239,6 +239,23 @@ export const EXAM_TYPES: { value: string; label: string }[] = [
   { value: 'competition', label: '竞赛' },
 ]
 
+// ── 学期评语 / 教师寄语（与 Rust `TeacherCommentDto` 对应）──
+
+/**
+ * 一名学生某学期的教师寄语。
+ *
+ * 这是总评报告里唯一「由人写」的一段（其余都是算出来的数字），
+ * 录入粒度是**按学生单独写**（点某个学生改这一段话），不做整班批量面板。
+ */
+export interface TeacherCommentDto {
+  studentId: number
+  /** 该评语归属的学期名，与总评 PDF 同一口径（Rust 侧按班级推导后回传，前端不拼）。 */
+  semester: string
+  text: string
+  /** 最后修改时间（"YYYY-MM-DD HH:MM:SS"）。 */
+  updatedAt: string
+}
+
 // ── P2P 同事同步（与 Rust `P2pStatusDto` / `PeerDto` 对应）──
 
 /** P2P 状态：off=未启动（未登录或 HW_P2P=0）/ starting=装配中 / on=就绪 / error=降级单机。 */

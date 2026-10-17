@@ -330,6 +330,31 @@ pub struct XlsxImportReport {
     pub failed_rows: Vec<(String, String)>,
 }
 
+/// 一名学生某个学期的教师评语（学期寄语）。
+///
+/// 这是总评报告里唯一一段**由人写**的文字——其余（六维、百分位、考试分数）
+/// 全部由 `report` 模块算出来。没有它，报告只是份数据单，称不上"学期总评"。
+///
+/// - `kind`：本期恒为 `"teacher"`（评价入口只有一个）。设计文档里预留了
+///   `自我反思 / 家长反馈` 两类，将来扩展只需放开 kind 入参并加一个唯一索引，
+///   不动表结构——`(student_id, semester)` 唯一键保证「一人一学期一段话」。
+/// - `text`：正文。`""` 表示没写；清空评语时直接删行，不留空壳。
+#[derive(Debug, Clone, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct TeacherComment {
+    pub id: i32,
+    pub student_id: i32,
+    /// 写入时的班级归属（仅作标记：学生转班后评语跟着 `student_id` 走，不因班级变化而丢）。
+    pub class_id: i32,
+    pub semester: String,
+    pub kind: String,
+    pub text: String,
+    /// 最后修改者（教师显示名），可为 `None`。
+    pub author: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 /// 一名学生在整个学期（某个班级所有作业）上的聚合统计数据。
 /// 由后台 worker 跨作业汇总后一次回传，前端据此计算学期总评的 6 个维度。
 #[derive(Debug, Clone)]

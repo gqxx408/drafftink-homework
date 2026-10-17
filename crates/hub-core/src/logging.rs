@@ -394,7 +394,9 @@ pub fn shutdown_logging() {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::io::Write as _;
+    // ⚠️ 不要在这里再 `use std::io::Write`：父模块第 13 行已经 use 过，
+    // `use super::*` 会把它带进来，重复 import 会被 clippy 的 unused_imports 拦下
+    // （`-D warnings` 下直接编译失败）。
 
     use super::*;
 

@@ -20,7 +20,7 @@
 
 use crate::db::models::{
     Assignment, Class, CorrectionRow, ExamType, KnowledgePointView, LocalWarning, Student,
-    Submission, SubmissionDelta, User, XlsxImportReport,
+    Submission, SubmissionDelta, TeacherComment, User, XlsxImportReport,
 };
 use crate::db::models::WrongQuestion;
 use crate::db::worker::{
@@ -32,6 +32,7 @@ use crate::db::worker::{
     save_submission as worker_save_submission,
     save_submissions_bulk as worker_save_submissions_bulk,
 };
+use crate::hub::worker::teacher_display_name;
 use crate::mistake::{ClassHeatmap, ErrorCause, KpMasteryView, RedoResult, ReviewItem};
 use crate::db::worker::{
     add_wrong_question as worker_add_wrong_question,
@@ -51,6 +52,7 @@ use crate::report::semester_pdf::{AssignmentScoreRow, ExamScoreRow, SemesterRepo
 use crate::report::{build_report, compute_class_percentiles};
 use anyhow::{Context, Result};
 use sqlx::SqlitePool;
+use std::collections::HashMap;
 
 /// 在指定路径连接 SQLite 并跑迁移建表，返回连接池（调用方持有，再传给其它门面函数）。
 ///
@@ -230,7 +232,7 @@ pub async fn sync_now(
 ///
 /// 数据准备（`aggregate_semester_with_exams` + `compute_class_percentiles` + `build_report`）
 /// 与渲染（`SemesterReport::render_class_pdf`）全在本 crate 内完成，egui / Tauri 共享同一份。
-pub async fn export_pdf(pool: &SqlitePool, class_id: i32) -> Result<Vec<u8>> {
+pub async fn export_pdf(pool: &SqlitePool, teacher_id: i32, class_id: i32) -> Result<Vec<u8>> {
     let (stats, exams) = aggregate_semester_with_exams(pool, class_id).await?;
     if stats.is_empty() {
         anyhow::bail!("班级没有学生，无法导出 PDF");
@@ -240,21 +242,25 @@ pub async fn export_pdf(pool: &SqlitePool, class_id: i32) -> Result<Vec<u8>> {
         .fetch_optional(pool)
         .await?
         .unwrap_or_default();
-    // 学期：classes.semester 列一直存在，但 add_class 从没写过——先回落，避免报告里是空字符串。
-    let semester: String = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT semester FROM classes WHERE id = ?",
-    )
-    .bind(class_id)
-    .fetch_optional(pool)
-    .await?
-    .flatten()
-    .filter(|s| !s.trim().is_empty())
-    .unwrap_or_else(|| format!("{} 学期", chrono::Utc::now().format("%Y")));
+    // 学期名与「学期评语」共用 resolve_semester，避免两处各写一套回落导致错位
+    let semester = resolve_semester(pool, class_id).await?;
 
     let assignments = get_assignments(pool, class_id).await?;
     let submissions = get_all_submissions(pool, class_id).await?;
     // 六维数据 + 综合得分班内百分位（一次算全班，避免每生各算一遍导致口径漂移）
     let class_dims = compute_class_percentiles(&stats);
+    // 教师寄语一次取全班，按学生 id 塞进各自的报告（逐生查是 N+1，45 人班多 45 次往返）。
+    // 没写评语的学生留空，PDF 里「教师寄语」整块省略，不印空框。
+    let comment_map: HashMap<i32, String> = list_semester_comments(
+        pool,
+        teacher_id,
+        class_id,
+        &semester,
+    )
+    .await?
+    .into_iter()
+    .map(|c| (c.student_id, c.text))
+    .collect();
 
     let reports: Vec<SemesterReport> = stats
         .iter()
@@ -292,13 +298,151 @@ pub async fn export_pdf(pool: &SqlitePool, class_id: i32) -> Result<Vec<u8>> {
                     })
                 })
                 .collect();
-            build_report(s, dims, &class_name, &semester, exam_rows, rows)
+            let mut rep = build_report(s, dims, &class_name, &semester, exam_rows, rows);
+            rep.teacher_comment = comment_map
+                .get(&s.student_id)
+                .cloned()
+                .unwrap_or_default();
+            rep
         })
         .collect();
 
     let font = resolve_cjk_font_path()
         .context("找不到可用的中文字体（SourceHanSans-Regular.ttf 或系统 TTF）")?;
     SemesterReport::render_class_pdf(&reports, &font)
+}
+
+// ─────────────────────────────── 学期评语（教师寄语） ───────────────────────────────
+
+/// 评语正文的字符上限。给家长看的一段话，300 字足够写清「优点 + 建议」，
+/// 再长 PDF 版式也放不下（见 [`crate::report::semester_pdf`] 的 4 行预算）。
+pub const MAX_COMMENT_LEN: usize = 300;
+
+/// 解析某班的学期名（评语归属与总评报告共用同一个口径）。
+///
+/// `classes.semester` 列一直存在，但 `add_class` 从来没写过它，所以这里回落成
+/// "2026 学期"，保证报告里不是空字符串。**评语必须先拿到学期名才能存**，若报告侧
+/// 与评语侧各写一套回落，就会出现「评语存进 2026 学期、报告画在 2025 学期」的
+/// 静默错位——本函数是唯一的学期名来源。
+pub async fn resolve_semester(pool: &SqlitePool, class_id: i32) -> Result<String> {
+    let semester: Option<String> = sqlx::query_scalar("SELECT semester FROM classes WHERE id = ?")
+        .bind(class_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    Ok(semester
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("{} 学期", chrono::Utc::now().format("%Y"))))
+}
+
+/// 某班某学期已写好的评语（按学号升序）。
+///
+/// 导出 PDF 时一次取回全班再按 `student_id` 填进每份报告——逐生查会造成 N+1，
+/// 一个 45 人班就要多 45 次往返。带班级越权闸。
+pub async fn list_semester_comments(
+    pool: &SqlitePool,
+    teacher_id: i32,
+    class_id: i32,
+    semester: &str,
+) -> Result<Vec<TeacherComment>> {
+    assert_class_owner(pool, teacher_id, class_id).await?;
+    sqlx::query_as::<_, TeacherComment>(
+        "SELECT id, student_id, class_id, semester, kind, text, author, created_at, updated_at
+         FROM teacher_comments
+         WHERE class_id = ? AND semester = ?
+         ORDER BY student_id",
+    )
+    .bind(class_id)
+    .bind(semester)
+    .fetch_all(pool)
+    .await
+    .map_err(anyhow::Error::msg)
+}
+
+/// 读一名学生的学期评语；没写过返回 `None`。学期名由班级推导，调用方不必传。
+pub async fn get_teacher_comment(
+    pool: &SqlitePool,
+    teacher_id: i32,
+    class_id: i32,
+    student_id: i32,
+) -> Result<Option<TeacherComment>> {
+    assert_class_owner(pool, teacher_id, class_id).await?;
+    let semester = resolve_semester(pool, class_id).await?;
+    sqlx::query_as::<_, TeacherComment>(
+        "SELECT id, student_id, class_id, semester, kind, text, author, created_at, updated_at
+         FROM teacher_comments
+         WHERE student_id = ? AND semester = ?",
+    )
+    .bind(student_id)
+    .bind(semester)
+    .fetch_optional(pool)
+    .await
+    .map_err(anyhow::Error::msg)
+}
+
+/// 写入一名学生的学期评语（同一学生 + 同一学期只有一条，写第二次即覆盖）。
+///
+/// - `text` 为空白时语义是**清空**：直接删行，不留空行污染报告排版。
+/// - 学生必须确实属于 `class_id`，否则报错——防止把甲班的评语记到乙班学生名下。
+/// - 超过 [`MAX_COMMENT_LEN`] 直接拒绝，前端 textarea 也应同步限长。
+pub async fn upsert_teacher_comment(
+    pool: &SqlitePool,
+    teacher_id: i32,
+    class_id: i32,
+    student_id: i32,
+    semester: &str,
+    text: &str,
+) -> Result<()> {
+    assert_class_owner(pool, teacher_id, class_id).await?;
+
+    let text = text.trim();
+    if text.len() > MAX_COMMENT_LEN {
+        anyhow::bail!("评语不能超过 {} 字（当前 {} 字）", MAX_COMMENT_LEN, text.len());
+    }
+    // 学生归属闸：光有班级归属不够，还得确认这学生真是这个班的
+    let owned: Option<i32> = sqlx::query_scalar("SELECT 1 FROM students WHERE id = ? AND class_id = ?")
+        .bind(student_id)
+        .bind(class_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    if owned.is_none() {
+        anyhow::bail!("该学生不属于当前班级（student_id={student_id}）");
+    }
+
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    if text.is_empty() {
+        // 清空：删掉整行，读的时候自然落回 None
+        sqlx::query("DELETE FROM teacher_comments WHERE student_id = ? AND semester = ?")
+            .bind(student_id)
+            .bind(semester)
+            .execute(pool)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        return Ok(());
+    }
+
+    sqlx::query(
+        "INSERT INTO teacher_comments
+             (student_id, class_id, semester, kind, text, author, created_at, updated_at)
+         VALUES (?, ?, ?, 'teacher', ?, ?, ?, ?)
+         ON CONFLICT (student_id, semester) DO UPDATE SET
+             class_id   = excluded.class_id,
+             text       = excluded.text,
+             author     = excluded.author,
+             updated_at = excluded.updated_at",
+    )
+    .bind(student_id)
+    .bind(class_id)
+    .bind(semester)
+    .bind(text)
+    .bind(teacher_display_name(pool).await)
+    .bind(&now)
+    .bind(&now)
+    .execute(pool)
+    .await
+    .map_err(anyhow::Error::msg)?;
+    Ok(())
 }
 
 // ─────────────────────────────────── 错题分析（P1 内核 / P2 复习调度） ───────────────────────────────────
@@ -1048,12 +1192,156 @@ mod tests {
         assert!((regular.scores.get(&jia.id).copied().unwrap() - 90.0).abs() < 0.01);
 
         // 导出 PDF：应产出非空且是 PDF 魔数开头
-        let bytes = export_pdf(&pool, class_id).await.unwrap();
+        let bytes = export_pdf(&pool, t, class_id).await.unwrap();
         assert!(bytes.len() > 1000, "PDF 应有实质内容，实际 {} 字节", bytes.len());
         assert_eq!(&bytes[..5], b"%PDF-", "应以 %PDF- 开头");
 
         // 空班级应报错而不是 panic
         let empty = add_class(&pool, t, "空班").await.unwrap();
-        assert!(export_pdf(&pool, empty).await.is_err(), "空班级应返回错误");
+        assert!(export_pdf(&pool, t, empty).await.is_err(), "空班级应返回错误");
+    }
+
+    // ─────────────────────────── 学期评语（教师寄语） ───────────────────────────
+
+    /// 造「老师 + 班 + 1 名学生」，返回 `(teacher_id, class_id, student_id)`。
+    /// 学生直接 SQL 插（不走 xlsx）：评语这条链路只关心归属与唯一键，
+    /// 没必要为它再拼一份二进制名单。
+    async fn seed_comment_context(
+        pool: &SqlitePool,
+        teacher_name: &str,
+        class_name: &str,
+        number: &str,
+        name: &str,
+    ) -> (i32, i32, i32) {
+        let teacher = seed_teacher(pool, teacher_name).await;
+        let class_id = add_class(pool, teacher, class_name).await.unwrap();
+        let student_id: i32 = sqlx::query_scalar(
+            "INSERT INTO students (class_id, student_number, name) VALUES (?, ?, ?) RETURNING id",
+        )
+        .bind(class_id)
+        .bind(number)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        (teacher, class_id, student_id)
+    }
+
+    /// 评语全链路：写 → 覆盖不新增行 → 清空删行，且列表按班 + 学期过滤。
+    #[tokio::test]
+    async fn test_upsert_teacher_comment_cover_clear_and_filter() {
+        let pool = temp_pool().await;
+        let (t_a, class_a, stu_a) = seed_comment_context(&pool, "ta", "A班", "0001", "张三").await;
+        let semester = resolve_semester(&pool, class_a).await.unwrap();
+        assert!(
+            semester.ends_with("学期"),
+            "classes.semester 从没被写过，应回落到 \"<年> 学期\"，实际 {semester}"
+        );
+
+        // 没写过 → None（前端据此显示占位文案）
+        assert!(
+            get_teacher_comment(&pool, t_a, class_a, stu_a).await.unwrap().is_none()
+        );
+
+        upsert_teacher_comment(&pool, t_a, class_a, stu_a, &semester, "本学期作业完成度高，继续保持。")
+            .await
+            .unwrap();
+        let c = get_teacher_comment(&pool, t_a, class_a, stu_a)
+            .await
+            .unwrap()
+            .expect("应读到刚写的评语");
+        assert!(c.text.contains("完成度高"), "正文应原样落库，不被改写");
+        assert_eq!(c.kind, "teacher", "本期只有一个评价入口，kind 恒为 teacher");
+        assert_eq!(c.class_id, class_a, "班级归属应记录为写入时的班级");
+        assert!(!c.updated_at.is_empty(), "应记录修改时间");
+
+        // 覆盖写第二次：仍是一条，不能变成两条（唯一键是 (student_id, semester)）
+        upsert_teacher_comment(&pool, t_a, class_a, stu_a, &semester, "假期注意错题复盘。")
+            .await
+            .unwrap();
+        let list = list_semester_comments(&pool, t_a, class_a, &semester)
+            .await
+            .unwrap();
+        assert_eq!(list.len(), 1, "同一学生同一学期只允许一条评语（覆盖而非新增）");
+        assert_eq!(list[0].text, "假期注意错题复盘。");
+
+        // 别的学期是另一条评语，互不覆盖
+        upsert_teacher_comment(&pool, t_a, class_a, stu_a, "2025 秋季学期", "上学期的话")
+            .await
+            .unwrap();
+        assert_eq!(
+            list_semester_comments(&pool, t_a, class_a, &semester)
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "换学期不能把本学期的评语吃掉"
+        );
+
+        // 清空：空白文本删行，不留空壳污染报告排版
+        upsert_teacher_comment(&pool, t_a, class_a, stu_a, &semester, "   ")
+            .await
+            .unwrap();
+        assert!(
+            get_teacher_comment(&pool, t_a, class_a, stu_a).await.unwrap().is_none(),
+            "空白评语应删行"
+        );
+        assert!(list_semester_comments(&pool, t_a, class_a, &semester)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    /// 隔离闸门：别班老师既写不进也读不到；别班学生挂到本班名下必须被拒；超长被拒。
+    #[tokio::test]
+    async fn test_teacher_comment_forbidden_cases() {
+        let pool = temp_pool().await;
+        let (t_a, class_a, stu_a) = seed_comment_context(&pool, "ta", "A班", "0001", "张三").await;
+        let semester = resolve_semester(&pool, class_a).await.unwrap();
+
+        // 另一位老师 + 他自己的班（B 班）
+        let other = seed_teacher(&pool, "other").await;
+        let class_b = add_class(&pool, other, "B班").await.unwrap();
+        let stu_b: i32 = sqlx::query_scalar(
+            "INSERT INTO students (class_id, student_number, name) VALUES (?, ?, ?) RETURNING id",
+        )
+        .bind(class_b)
+        .bind("0001")
+        .bind("李四")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        upsert_teacher_comment(&pool, t_a, class_a, stu_a, &semester, "张三很棒")
+            .await
+            .unwrap();
+        // 越权写入：别的老师不能往 A 班写
+        assert!(
+            upsert_teacher_comment(&pool, other, class_a, stu_a, &semester, "越权")
+                .await
+                .is_err(),
+            "别班老师不能写评语"
+        );
+        // 越权读取：别班老师读不到 A 班评语
+        assert!(
+            get_teacher_comment(&pool, other, class_a, stu_a).await.is_err(),
+            "别班老师读不到本班评语"
+        );
+        // 串班：B 班学生挂到 A 班名下，学生归属闸应拦住
+        assert!(
+            upsert_teacher_comment(&pool, t_a, class_a, stu_b, &semester, "串班")
+                .await
+                .is_err(),
+            "学生不属于该班时必须拒绝写评语"
+        );
+        // 超长：前端 textarea 同步限长，后端也必须拒
+        let too_long = "好".repeat(MAX_COMMENT_LEN + 1);
+        assert!(
+            upsert_teacher_comment(&pool, t_a, class_a, stu_a, &semester, &too_long)
+                .await
+                .is_err(),
+            "超过 {} 字应被拒",
+            MAX_COMMENT_LEN
+        );
     }
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import SubmissionCell from '@/components/SubmissionCell.vue'
 import { store } from '@/store'
 import {
@@ -7,9 +7,11 @@ import {
   exportGradesXlsx,
   exportSemesterPdf,
   getCorrectionSummary,
+  getTeacherComment,
   importStudentsFile,
   isTauri,
   revealPath,
+  saveTeacherComment,
 } from '@/api'
 import {
   editor,
@@ -47,9 +49,51 @@ const sevColor: Record<string, string> = {
   Low: '#4aa3ff',
 }
 
+// 列头下拉菜单（全班标记等）。
+// 必须 Teleport 到 body：vxe-table 的表头容器是 `.vxe-table--header-wrapper{overflow:hidden}`，
+// 菜单原先作为表头单元格的绝对定位子元素，往下展开就会被这条 overflow 裁掉（只剩顶端一条），
+// 而且会被 fixed="left" 的固定列压在下面。改成 body 上的 fixed 浮层 + 按按钮位置定位后，
+// 既不被裁切也不受表格层叠影响。
 const openColMenu = ref<number | null>(null)
-function toggleColMenu(ci: number) {
-  openColMenu.value = openColMenu.value === ci ? null : ci
+const colMenuPos = ref({ x: 0, y: 0 })
+// 菜单宽高只用于「放不下就翻边」的判断，改成按需量一次也行，这里用常量避免多一次 reflow
+const COL_MENU_W = 172
+const COL_MENU_H = 300
+const MENU_PAD = 8
+
+// 用 data 属性而不是函数 ref：表头单元格会被 vxe 重渲染，querySelector 在 nextTick 后一定拿得到
+function colBtnEl(ci: number): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`.col-btn[data-col-btn="${ci}"]`)
+}
+
+function placeColMenu() {
+  const ci = openColMenu.value
+  if (ci === null) return
+  const btn = colBtnEl(ci)
+  if (!btn) return
+  const r = btn.getBoundingClientRect()
+  // 右对齐到按钮右侧；贴右边界时先退回按钮左侧，再夹进视口，保证整体可见
+  let x = r.right - COL_MENU_W
+  if (x < MENU_PAD) x = r.left
+  if (x + COL_MENU_W > window.innerWidth - MENU_PAD) {
+    x = Math.max(MENU_PAD, window.innerWidth - MENU_PAD - COL_MENU_W)
+  }
+  // 默认往下开；下方装不下就翻到按钮上方
+  let y = r.bottom + 4
+  if (y + COL_MENU_H > window.innerHeight - MENU_PAD) {
+    y = Math.max(MENU_PAD, r.top - COL_MENU_H - 4)
+  }
+  colMenuPos.value = { x, y }
+}
+
+async function toggleColMenu(ci: number) {
+  if (openColMenu.value === ci) {
+    openColMenu.value = null
+    return
+  }
+  openColMenu.value = ci
+  await nextTick()
+  placeColMenu()
 }
 function markColumn(ci: number, field: 'status' | 'correction' | 'score', value: string, label: string) {
   batchMarkColumn(ci, field, value, label)
@@ -102,6 +146,7 @@ const asgExam = ref(EXAM_TYPES[1].value) // 默认「回家作业」
 const addingAsg = ref(false)
 
 function openAddAsg() {
+  openColMenu.value = null // 弹窗要盖在浮层菜单之上，顺手收起
   asgDate.value = new Date().toISOString().slice(0, 10)
   asgContent.value = ''
   asgExam.value = EXAM_TYPES[1].value
@@ -249,12 +294,83 @@ async function toggleCorr() {
 const corrPct = (r: CorrectionRowDto) =>
   r.total === 0 ? 0 : Math.round((r.done / r.total) * 100)
 
+// ── 学期评语（教师寄语）：点某个学生单独写，不做整班批量面板 ──
+// 理由很直接：评语是给「这一个孩子」说的话，批量框里写着写着就成模板话，
+// 家长一眼看穿；一次一个学生，写的人和读的人才对得上（2026-10-03 产品确认）。
+const COMMENT_MAX_LEN = 300 // 与后端 facade::MAX_COMMENT_LEN 一致
+const cmtOpen = ref(false)
+const cmtSaving = ref(false)
+const cmtMsg = ref('')
+const cmtStudentId = ref<number | null>(null)
+const cmtText = ref('')
+/** 学期名由 Rust 侧回传（与总评 PDF 同一口径），前端不自己拼字符串。 */
+const cmtSemester = ref('')
+
+async function openComment(studentId: number) {
+  cmtStudentId.value = studentId
+  cmtMsg.value = ''
+  cmtText.value = ''
+  cmtSemester.value = ''
+  try {
+    const c = await getTeacherComment(store.classId, studentId)
+    if (c) {
+      cmtText.value = c.text
+      cmtSemester.value = c.semester
+    }
+  } catch (e) {
+    cmtMsg.value = '读评语失败：' + String(e)
+  }
+}
+
+/** 切换学生：重新拉他那一段，避免把上一个孩子的评语写到这孩子名下。 */
+function onPickStudent(e: Event) {
+  const id = Number((e.target as HTMLSelectElement).value)
+  if (id) void openComment(id)
+}
+
+function toggleComment() {
+  cmtOpen.value = !cmtOpen.value
+  if (!cmtOpen.value) return
+  if (cmtStudentId.value !== null) return
+  const first = editor.students[0]
+  if (first) void openComment(first.id)
+  else cmtMsg.value = '该班还没有学生'
+}
+
+async function saveComment() {
+  if (cmtStudentId.value === null || !store.classId) return
+  cmtSaving.value = true
+  cmtMsg.value = ''
+  try {
+    await saveTeacherComment(store.classId, cmtStudentId.value, cmtText.value)
+    cmtMsg.value = cmtText.value.trim()
+      ? '已保存，导出总评时会印在这个孩子的「教师寄语」栏'
+      : '已清空该生评语，总评里这一栏会整块省略'
+  } catch (e) {
+    cmtMsg.value = '保存失败：' + String(e)
+  } finally {
+    cmtSaving.value = false
+  }
+}
+
+// 菜单是 body 上的 fixed 浮层，表格横向/纵向滚动或窗口尺寸变化后坐标就失效了，直接收起。
+// 例外：菜单自己在 max-height 里上下滚时不能收起（否则视口矮一点就点不动最后几项）。
+function onMenuViewportChange(e: Event) {
+  const t = e.target
+  if (t instanceof Element && t.classList.contains('col-menu')) return
+  closeMenus()
+}
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
+  // 捕获阶段监听滚动：vxe-table 用的是内部容器的滚动事件，capture 能先拿到并收起菜单
+  window.addEventListener('scroll', onMenuViewportChange, true)
+  window.addEventListener('resize', onMenuViewportChange)
   load(store.classId)
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('scroll', onMenuViewportChange, true)
+  window.removeEventListener('resize', onMenuViewportChange)
 })
 watch(
   () => store.classId,
@@ -289,6 +405,9 @@ watch(
       </button>
       <button class="btn" :disabled="corrLoading" @click="toggleCorr">
         {{ corrOpen ? '收起订正' : '订正追踪' }}
+      </button>
+      <button class="btn" :disabled="!editor.students.length" @click="toggleComment">
+        {{ cmtOpen ? '收起评语' : '学期评语' }}
       </button>
       <span class="spacer" />
       <!-- 导出 Excel 提示：保存成功后可点击「打开所在文件夹」直达文件 -->
@@ -342,6 +461,36 @@ watch(
       </div>
     </div>
 
+    <!-- 学期评语：一次只处理一个学生，写的人看得见「这段话是给谁的」 -->
+    <div v-if="cmtOpen" class="corr-panel cmt-panel">
+      <div class="cmt-head">
+        <span class="corr-name">学期评语</span>
+        <select class="cmt-pick" :value="cmtStudentId ?? ''" @change="onPickStudent">
+          <option v-for="s in editor.students" :key="s.id" :value="s.id">
+            {{ s.studentNumber }} {{ s.name }}
+          </option>
+        </select>
+        <span v-if="cmtSemester" class="cmt-sem">· {{ cmtSemester }}</span>
+        <span class="spacer" />
+      </div>
+      <textarea
+        v-model="cmtText"
+        class="cmt-text"
+        rows="4"
+        :maxlength="COMMENT_MAX_LEN"
+        placeholder="写给家长看的一段话：这学期的优点、要改的地方、假期的建议……（不超过 {COMMENT_MAX_LEN} 字，PDF 里约 3 行，超长会截断）"
+      />
+      <div class="cmt-foot">
+        <span class="cmt-count">{{ cmtText.length }}/{{ COMMENT_MAX_LEN }}</span>
+        <span class="spacer" />
+        <span v-if="cmtMsg" class="cmt-msg">{{ cmtMsg }}</span>
+        <button class="btn" :disabled="cmtSaving || cmtStudentId === null" @click="saveComment">
+          {{ cmtSaving ? '保存中…' : '保存评语' }}
+        </button>
+        <button class="btn" @click="cmtOpen = false">关闭</button>
+      </div>
+    </div>
+
     <p class="tip">
       行=学生，列=每次作业。键盘：方向键移动 · 空格循环状态 · 1-4 设状态 · 字符直填成绩 ·
       Alt+←/→ 切字段 · Enter/F2 编辑 · Ctrl+Z/Y 撤销重做 · Delete 清空 · Esc 取消。
@@ -379,21 +528,35 @@ watch(
           <template #header>
             <div class="col-head">
               <span class="col-title">{{ a.title }}（{{ a.date }}）</span>
-              <button class="col-btn" @click.stop="toggleColMenu(ci)">▾</button>
-              <div v-if="openColMenu === ci" class="col-menu" @click.stop>
+              <button class="col-btn" :data-col-btn="ci" @click.stop="toggleColMenu(ci)">▾</button>
+            </div>
+            <!-- 菜单本体：Teleport 到 body，避免被 vxe 表头容器的 overflow:hidden 裁掉 -->
+            <Teleport to="body">
+              <div
+                v-if="openColMenu === ci"
+                class="col-menu"
+                :style="{ left: colMenuPos.x + 'px', top: colMenuPos.y + 'px' }"
+                @click.stop
+              >
                 <!-- 最高频的一键操作置顶，文案用老师习惯的说法 -->
-                <div class="mi primary-mi" @click="markColumn(ci, 'status', '已交', '全部标记为已交')">全部标记为已交</div>
+                <div class="mi primary-mi" @click="markColumn(ci, 'status', '已交', '全部标记为已交')">
+                  全部标记为已交
+                </div>
                 <div class="mi-sep" />
                 <div class="mi" @click="markColumn(ci, 'status', '已交', '全班标记·已交')">全班标记·已交</div>
                 <div class="mi" @click="markColumn(ci, 'status', '未交', '全班标记·未交')">全班标记·未交</div>
                 <div class="mi" @click="markColumn(ci, 'status', '补交', '全班标记·补交')">全班标记·补交</div>
                 <div class="mi" @click="markColumn(ci, 'status', '免做', '全班标记·免做')">全班标记·免做</div>
-                <div class="mi" @click="markColumn(ci, 'correction', '已订正', '全班标记·已订正')">全班标记·已订正</div>
-                <div class="mi" @click="markColumn(ci, 'correction', '待订正', '全班标记·待订正')">全班标记·待订正</div>
+                <div class="mi" @click="markColumn(ci, 'correction', '已订正', '全班标记·已订正')">
+                  全班标记·已订正
+                </div>
+                <div class="mi" @click="markColumn(ci, 'correction', '待订正', '全班标记·待订正')">
+                  全班标记·待订正
+                </div>
                 <div class="mi" @click="clearColumnScores(ci)">清空本列成绩</div>
                 <div class="mi" @click="fillColumn(ci)">向下填充</div>
               </div>
-            </div>
+            </Teleport>
           </template>
           <template #default="{ row, rowIndex }">
             <SubmissionCell
@@ -506,6 +669,56 @@ watch(
   color: var(--muted);
   font-size: 13px;
 }
+
+/* 学期评语：一次一个学生的输入框 */
+.cmt-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.cmt-pick {
+  min-width: 180px;
+  padding: 4px 8px;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.cmt-sem {
+  color: var(--muted);
+  font-size: 12px;
+}
+.cmt-text {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  resize: vertical;
+}
+.cmt-text:focus {
+  border-color: var(--accent, #4aa3ff);
+  outline: none;
+}
+.cmt-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.cmt-count {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.cmt-msg {
+  color: var(--ok);
+  font-size: 12px;
+}
 .toolbar {
   display: flex;
   align-items: center;
@@ -604,6 +817,17 @@ watch(
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
   min-width: 140px;
   padding: 4px;
+}
+/* 列头菜单是 Teleport 到 body 的浮层（见 toggleColMenu），必须是 fixed：
+   用 absolute 会相对于最近定位祖先、坐标对不上，而且会被表格裁切。
+   视口太矮时自己滚，不让它溢出屏幕；最高 500 压过 vxe 的所有表格层级，
+   又低于下方 .mask 弹窗的 100 之上即可（弹窗打开时会先收起菜单）。 */
+.col-menu {
+  position: fixed;
+  z-index: 500;
+  min-width: 172px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
 }
 .ctx-menu {
   position: fixed;

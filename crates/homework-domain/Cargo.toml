@@ -1,0 +1,20 @@
+[package]
+name = "homework-domain"
+version = "0.1.0"
+edition = "2021"
+description = "预警领域层：快照合并 + 唯一判定源。零 I/O、零 driver 依赖，故桌面 sqlx 与移动 rusqlite 能共用同一份判定逻辑"
+
+[dependencies]
+# 只有领域模型与端口。**刻意不依赖 sqlx / rusqlite / tokio**：
+# 本 crate 存在的全部意义就是「两个互斥的 SQLite driver 之外的公共判定源」。
+# 一旦它拉进任何一个 driver，移动端就没法在不带桌面依赖的前提下复用判定。
+#⚠️ `default-features = false`：关掉 hub-core 的 `store` feature，
+# 从而**不链 sqlx**。`warning_model`（预警数学）本身零数据库依赖，
+# 而带上sqlx 会与移动端的 rusqlite 撞 `sqlite3` 符号（见根 Cargo.toml 说明）。
+hub-core = { path = "../hub-core", default-features = false }
+homework-ports = { path = "../homework-ports" }
+# 只为日期解析（`YYYY-MM-DD` → 时间戳）与 RFC3339。
+chrono = { version = "0.4", features = ["std"] }
+
+[dev-dependencies]
+serde_json = "1"

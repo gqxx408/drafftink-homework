@@ -23,12 +23,15 @@
 //!   转换点 [`exam_type_to_work_type`]；发事件走它拿标准字符串，收事件走
 //!   `WorkType::from_str`，两端字面量由单测锁定一致。
 
+pub mod decision;
 pub mod local_engine;
+pub mod sqlx_repo;
 pub mod worker;
 
 use crate::db::models::ExamType;
 
 pub use crate::p2p::sync::{hub_student_id, parse_hub_student_id, wire_student_id};
+pub use decision::{ClassDecision, Thresholds, decide_class};
 pub use local_engine::{LocalWarningEngine, RuleThresholds, evaluate_class_warnings, seed_default_rules};
 pub use worker::{offline_sync_round, PeerCtx, spawn_hub_worker};
 

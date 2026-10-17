@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- uniffi 生成的 Kotlin 绑定通过 JNA 加载 .so。
+         JNA 在运行时 dlopen 自己的 native 库，不需要额外权限，
+         但 debug 构建会用到 /system 下的可执行内存（下方 android:extractNativeLibs）。 -->
+
+    <application
+        android:allowBackup="false"
+        android:label="预警内核"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Homework"
+        android:extractNativeLibs="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="预警内核">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

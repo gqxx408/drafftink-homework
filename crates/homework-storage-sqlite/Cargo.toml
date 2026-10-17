@@ -1,0 +1,39 @@
+[package]
+name = "homework-storage-sqlite"
+version = "0.1.0"
+edition = "2021"
+description = "移动端纯 Rust 存储驱动：redb（嵌入式 ACID KV，零 C）实现 homework-ports 的 SnapshotRepository。桌面端继续用 sqlx，两者跑同一份逻辑 schema（驱动对拍保证语义一致）"
+
+[dependencies]
+# ⚠️ 用显式 path 而不是 `{ workspace = true }`：本 crate 被 workspace 的
+# `exclude` 排除（见根 Cargo.toml：跨 driver 对拍测试需要桌面黄金文件 +
+# 提示词 §8 隔离移动端 driver），被排除的 crate 无法继承 workspace.dependencies。
+homework-ports = { path = "../homework-ports" }
+# 判定层：与桌面端共用同一份（这正是「双判定源」不可能发生的结构保证）
+homework-domain = { path = "../homework-domain" }
+# ⚠️ 纯 Rust 嵌入式引擎（fjall 3.x，LSM-tree）：零 C、零 libsqlite3-sys，因此与桌面端
+# sqlx 的 libsqlite3-sys 0.26 **不再有符号冲突**——这正是当初本 crate 被
+# 排除在 workspace 之外的唯一原因。改用纯 Rust 引擎后该冲突消失（见根 Cargo.toml
+# 的 exclude 注释，可重新评估是否回收进 workspace）。
+# 代价：adb/HAP 体积换掉 sqlite3.c 的 ~1MB C 代码，改为 fjall 的 Rust 体积；
+# 收益：鸿蒙/Android 交叉编译不再碰任何 C 工具链（提示词 §8 零 C 目标）。
+#
+# 2026-10-11：redb → fjall 3.x。理由：redb 的 `begin_read()` 全局串行（多读并发差），
+# 且 redb manifest 带 `crate-type = ["cdylib","rlib"]`，交叉编译时会白建一个用不上的
+# `libredb-*.so`（redb 无 feature 可关，cargo 也会为依赖构建全部声明的 crate-type）。
+# fjall 纯 LSM、[lib] 仅 rlib，且多 keyspace + MVCC 读不阻塞写。
+fjall = "3"
+# 实现 ports 的 async trait（与 ports 侧同版本，宏才能展开）
+async-trait = "0.1"
+# rusqlite 自己就带日期处理；这里只为了错误消息与 created_at 的 RFC3339。
+chrono = { version = "0.4", features = ["std"] }
+# 行值（UserValue/...）用 serde 派生做 JSON 序列化；redb 不传递 serde，
+# 所以必须显式声明（旧 rusqlite 版是 rusqlite 间接带进来的）。
+serde = { version = "1", features = ["derive"] }
+# 迁移 SQL 用 include_str! 内联进二进制：移动端没有文件系统里的
+# migrations 目录，且提示词 §6 要求 SQL 全部参数化、不跨桥传任意 SQL 字符串。
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

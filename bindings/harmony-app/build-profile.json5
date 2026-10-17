@@ -1,0 +1,58 @@
+{
+  "app": {
+    // ⚠️ 签名配置。此前这里是空数组 `[]`，导致无法出签名包。
+    //
+    // 下面的 material 是**占位值**（DevEco 调试签名的惯例默认值）。
+    // 真实证书请用 DevEco 的「自动生成签名」覆盖它——登录 AppGallery Connect
+    // 账号后 IDE 会自己填 storePassword / keyAlias / 三个文件路径，
+    // **不要手改这里去猜真实密码**。
+    //
+    // ⚠️ .p12 / .p7b / .cer 与里面的密码是**敏感物**，已加 .gitignore，勿提交。
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          "certpath": "C:\\Users\\William Guo\\.ohos\\config\\default_harmony-app_wQ0UFT9B927S9K4JLuT516bLxkRkMCGhmoGsnYoal8s=.cer",
+          "keyAlias": "debugKey",
+          "keyPassword": "0000001B756E9CF653EB73E1B884ED34058DF32148EC092DEA4AA9E4B4676E64509EFA57309E22F73531D5",
+          "profile": "C:\\Users\\William Guo\\.ohos\\config\\default_harmony-app_wQ0UFT9B927S9K4JLuT516bLxkRkMCGhmoGsnYoal8s=.p7b",
+          "signAlg": "SHA256withECDSA",
+          "storeFile": "C:\\Users\\William Guo\\.ohos\\config\\default_harmony-app_wQ0UFT9B927S9K4JLuT516bLxkRkMCGhmoGsnYoal8s=.p12",
+          "storePassword": "0000001B88F78242C88964314DBBF30D77AED9B8AB6627868AE8B633827B89849C6540E61184352CB6C1D1"
+        }
+      }
+    ],
+    "products": [
+      {
+        "name": "default",
+        "signingConfig": "default",
+        "compatibleSdkVersion": "5.0.0(12)",
+        "runtimeOS": "HarmonyOS",
+        "targetSdkVersion": "26.0.0"
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug"
+      },
+      {
+        "name": "release"
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+[package]
+name = "homework-ports"
+version = "0.1.0"
+edition = "2021"
+description = "平台无关端口（trait）与跨 FFI 稳定 DTO：Storage/Transport/Clock/Logger/Crypto + 预警快照。无 I/O、无 GUI、无 FFI 框架依赖"
+
+[dependencies]
+# 只有序列化与错误派生。本 crate 刻意不依赖任何 I/O / 运行时 / FFI 框架，
+# 这样 Android（UniFFI）与鸿蒙（napi-ohos）两端可以共用同一份端口定义而不会
+# 把对方的 FFI 体系拖进依赖树（见 workspace 根 Cargo.toml 的分层红线）。
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# 端口用 async trait：driver 各自用最自然形态实现（sqlx 异步 / rusqlite 同步包一层），
+# 判定层只 await。不用 async fn trait 是因为它要 Rust 1.75+ 且 dyn 兼容性差。
+async-trait = "0.1"
+# 只为日期算术（窗口起点）与 RFC3339 格式化。刻意不引 tokio：
+# 端口层不碰运行时，时钟是纯计算，移动端换调度器也不用动这里。
+# 刻意**不引** chrono 的 `clock` feature / `chrono-tz`：那会内嵌整张 IANA 时区库，
+# 对 .so 体积不划算（提示词 §8 要求测 APK/HAP 增量体积），而中国 1991 年后无夏令时，
+# UTC+8 是精确值。见 clock.rs 的BusinessTz。
+chrono = { version = "0.4", features = ["std"] }

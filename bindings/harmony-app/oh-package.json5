@@ -1,0 +1,10 @@
+{
+  "modelVersion": "26.0.0",
+  "name": "harmony-app",
+  "version": "1.0.0",
+  "description": "作业统计鸿蒙端（ArkTS）",
+  "main": "",
+  "author": "drafftink",
+  "license": "MIT",
+  "dependencies": {}
+}

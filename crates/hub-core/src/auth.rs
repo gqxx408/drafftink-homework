@@ -71,6 +71,7 @@ pub fn verify_password(password: &str, hash: &str) -> Result<bool> {
 }
 
 /// 签发 JWT（HS256）。
+#[cfg(feature = "jwt")]
 pub fn create_token(claims: &UserClaims, secret: &str) -> Result<String> {
     let key = jsonwebtoken::EncodingKey::from_secret(secret.as_bytes());
     jsonwebtoken::encode(&jsonwebtoken::Header::default(), claims, &key)
@@ -78,6 +79,7 @@ pub fn create_token(claims: &UserClaims, secret: &str) -> Result<String> {
 }
 
 /// 验证 JWT 并返回载荷。
+#[cfg(feature = "jwt")]
 pub fn verify_token(token: &str, secret: &str) -> Result<UserClaims> {
     let key = jsonwebtoken::DecodingKey::from_secret(secret.as_bytes());
     let data = jsonwebtoken::decode::<UserClaims>(
@@ -90,12 +92,14 @@ pub fn verify_token(token: &str, secret: &str) -> Result<UserClaims> {
 }
 
 /// 校验 JWT 签名并返回载荷（等价于 `verify_token`，语义化命名供 handler 使用）。
+#[cfg(feature = "jwt")]
 pub fn verify_and_extract_claims(token: &str, secret: &str) -> Result<UserClaims> {
     verify_token(token, secret)
 }
 
 /// 仅解析 JWT 载荷（**不校验签名**），供没有密钥的客户端（如 hub-sdk）
 /// 从 token 中读取 `sub`/`role` 等声明，勿用于信任边界。
+#[cfg(feature = "jwt")]
 pub fn claims_from_token_unverified(token: &str) -> Result<UserClaims> {
     let key = jsonwebtoken::DecodingKey::from_secret(&[]);
     let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);

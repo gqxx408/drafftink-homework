@@ -240,6 +240,36 @@ CREATE TABLE IF NOT EXISTS exam_weights (
 端到端验证：`facade::test_export_pdf_percentile_and_exam_scores` 里 2026-04-20 那次
 已改为 `ExamType::Midterm`，`exams.len() == 3` 且成绩表能单独列出"期中考试"一行。
 
+### 8.1 评语表：2026-10-03 落地（与上文 DDL 有意不同）
+
+上文 §8 的 `comments` 表本轮**没有照搬**，实际落的是
+`crates/homework-core/migrations/20261003000000_teacher_comments.sql` 的 `teacher_comments`。
+差异都是「先做最小可用、把扩展留成改索引而不是改表」的思路：
+
+| 项 | 上文建议 | 实际落地 | 为什么 |
+|---|---|---|---|
+| 表名 | `comments` | `teacher_comments` | `comments` 太泛，将来「订正批注 / 听课记录」都会想占用它 |
+| 唯一键 | `(student_id, semester, kind)` | `(student_id, semester)` | 本期只有一类评语；键里去掉 `class_id` 是**刻意的**——学生换班后评语要跟着走，不能因转班清空一学期的文字 |
+| `class_id` | 参与 | 保留，仅作归属标记 | 鉴权要「学生确属该班」+ P2P 按班过滤，但不参与唯一性 |
+| `kind` | `CHECK (kind IN (三类))` | `TEXT NOT NULL DEFAULT 'teacher'` | 本期只启一类，CHECK 三值会把扩展钉死；将来开放另两类只需再加一个 `(student_id, semester, kind)` 唯一索引 |
+| `rubric_json` | 五维星级 | 不做 | 等级评价开关没排进本期（见 §9 P1） |
+
+配套改动与口径：
+
+- `db/models.rs`：加 `TeacherComment`（`FromRow` + `Serialize`，camelCase）。
+- `commands/facade.rs`：`resolve_semester`（学期名唯一来源）、`list_semester_comments`、
+  `get_teacher_comment`、`upsert_teacher_comment`（blank = 清空删行；学生归属闸；
+  `MAX_COMMENT_LEN = 300` 上限）；`export_pdf` 批量拉全班评语按 `student_id` 注入，
+  避免逐生 N+1。
+- `report/semester_pdf.rs`：`SemesterReport` 加 `teacher_comment`，在「注意事项」与
+  「家长签字栏」之间渲染「教师寄语」；家长签字栏按寄语占的行数顺延（上限 `FOOTER_TOP_MAX`）。
+- Tauri 命令 `get_teacher_comment` / `save_teacher_comment`；Vue `GradesView` 工具条
+  「学期评语」按钮 → 一次只处理一个学生的面板（不做整班批量面板，用户 2026-10-03 拍板）。
+
+> **踩过的坑**：`classes.semester` 列一直存在但从来没人写过它。评语必须按学期归属，
+> 若报告侧与评语侧各写一套回落（一个写 "2026 学期"、一个留空），就会出现
+> 「评语存进 A 学期、报告画在 B 学期」的静默错位。故抽出 `resolve_semester` 作为唯一来源。
+
 ---
 
 ## 9. 分期实施
@@ -248,7 +278,8 @@ CREATE TABLE IF NOT EXISTS exam_weights (
 |---|---|---|
 | **P0** | 百分位算法修正 + 综合得分 + 期中期末分数 + 口径 bug 修复 + Tauri/Vue 接线 | **已完成** |
 | **P0+** | 文件交互统一（导入/导出 Excel 走原生对话框，取消不落盘）+ `ExamType::Midterm` 贯穿内核与前端 | **已完成（2026-10-02）** |
-| **P1** | `comments` 表 + 评语录入 + 等级评价开关 | 待排期 |
+| **P1** | 评语表 + 评语录入 + 报告渲染「教师寄语」 | **已完成（2026-10-03）**：`teacher_comments` 表 + 单学生录入面板 + PDF 寄语栏 + 签字栏顺延 |
+| **P1-** | 等级评价开关（五维星级 `rubric_json`） | 未做——不阻塞出报告，等 UI 设计收敛 |
 | **P2** | 折线趋势图 + 错因分布进报告 + 掌握度雷达 + `exam_weights` 可配权重 | 待排期 |
 | **P3** | 班级教学质量页 | 待排期 |
 | **P4** | 中文字体随包分发 + 使用说明更新 | 待排期 |
@@ -270,6 +301,14 @@ CREATE TABLE IF NOT EXISTS exam_weights (
 - [x] 未保存时禁止导出
 - [x] 文件交互统一：导入 / 导出 Excel / 导出 PDF 三条路都是原生对话框，取消 = 不落盘
 - [x] 新增 `ExamType::Midterm`，与 `Final` 同级且落库串独立（`midterm`）
+- [x] 教师寄语可写可空：空则「教师寄语」整块省略（连标题都不画），不印空框
+- [x] 家长签字栏随寄语占的行数顺延（上限 `FOOTER_TOP_MAX`），寄语写满也不撞版
+- [x] 评语唯一键 `(student_id, semester)`：一人一学期一段话，覆盖写而非新增；换班不丢
+- [x] 评语读写都过双重闸：班级归属（`assert_class_owner`）+ 学生确属该班
+- [x] 空白文本 = 清空（删行），不留空壳污染报告
+- [x] 学期名单一来源 `resolve_semester`，评语与报告不会错位到不同学期
+- [ ] 五维星级等级评价开关（P1-，未做）
+- [ ] 中期/期末评语的「自我反思 / 家长反馈」两类（`kind` 扩展，加唯一索引即可）
 - [x] `cargo clippy --workspace --all-targets -- -D warnings` 0 error
 - [x] `cargo test --workspace` 全绿
 - [ ] 中文字体随包分发（当前回落系统 simhei）

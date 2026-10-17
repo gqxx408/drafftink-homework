@@ -1,0 +1,8 @@
+{
+  "name": "homework-harmony-napi",
+  "version": "0.1.0",
+  "description": "drafftink 预警核心的鸿蒙 NAPI 绑定（ArkTS 调用入口）",
+  "main": "index.d.ts",
+  "types": "index.d.ts",
+  "license": "MIT"
+}

@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "作业统计鸿蒙端 entry 模块",
+  "main": "",
+  "author": "drafftink",
+  "license": "MIT",
+  "dependencies": {
+    "libhomework_harmony_napi.so": "file:./src/main/cpp/types/libhomework_harmony_napi"
+  }
+}

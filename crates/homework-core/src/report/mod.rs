@@ -321,6 +321,9 @@ pub fn build_report(
         exams,
         assignments,
         warnings,
+        // 教师寄语由调用方（facade::export_pdf）从教师录入的评语里按学生注入；
+        // 这里留空串，报告侧见到空就整块省略「教师寄语」，不印空框。
+        teacher_comment: String::new(),
         trend_data: Vec::new(),
     }
 }

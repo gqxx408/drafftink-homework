@@ -1,0 +1,66 @@
+[package]
+name = "homework-harmony-napi"
+version = "0.1.0"
+edition = "2021"
+description = "鸿蒙 NEXT 的 NAPI 绑定层：把 Core 暴露给 ArkTS。只做 FFI 边界与调度，不含任何判定逻辑"
+publish = false
+
+[lib]
+# cdylib → 鸿蒙能加载 libhomework.so；
+# rlib → 桌面端能直接跑单测（FFI 边界验证不必真机）。
+#
+# ⚠️ 实测约束：napi-ohos 的链接目标（libace_napi.z.so）只在
+# `aarch64-unknown-linux-ohos` 上可用，所以 `cargo test` 必须指定目标：
+#   cargo test --target aarch64-unknown-linux-ohos
+# 在 Windows/macOS 主机上直接 `cargo test` 会链接失败（找不到 OHOS sysroot）。
+# 若只想编 .so，可把这里改成 `["cdylib"]`，但会失去 rlib 的桌面单测能力。
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# ⚠️ 依赖方向必须严格向下，**绝不能**依赖 homework-core（它带 sqlx）：
+# 移动端用 redb（纯 Rust 嵌入式 KV，零 C、零 libsqlite3-sys），与桌面端
+# sqlx 的 0.26 **不再有符号冲突**——这正是当初本 crate 被排除在 workspace
+# 之外的唯一原因；改用 redb 后该冲突已消解（见根 Cargo.toml）。
+#
+# 注意：规格 §3.2 的示例写的是
+#   homework-core = { path = "../../homework-core", features = ["storage-rusqlite"] }
+# 那一段是 S1 分层重构**之前**的草稿——`homework-core` 当前没有
+# `storage-rusqlite` 这个 feature（sqlx 是无条件依赖），且真要拉它进同一
+# 二进制会触发 libsqlite3-sys 符号冲突。因此这里沿用已验证通过的
+# `android-uniffi` 依赖集（§8 双端一致性的硬性要求）。
+homework-ports = { path = "../../crates/homework-ports" }
+homework-domain = { path = "../../crates/homework-domain" }
+homework-storage-sqlite = { path = "../../crates/homework-storage-sqlite" }
+# WorkType 等预警模型来自 hub-core（经 domain 传递可达）。
+# `default-features = false` 关掉它的 `sqlx` feature —— 理由同上。
+hub-core = { path = "../../crates/hub-core", default-features = false }
+
+# NAPI 绑定（ohos fork）。MSRV 1.88.0，默认 tokio。
+# `async` feature（→ `tokio_rt`）必须开：`#[napi] async fn` 方法由宏生成
+# `napi_ohos::bindgen_prelude::execute_tokio_future_with_finalize_callback` 调用，
+# 该符号仅在 `tokio_rt` feature 下存在；不开则 async 方法编不过（E0425）。
+napi-ohos = { version = "1.2", features = ["async"] }
+napi-derive-ohos = "1.2"
+
+# 单例 runtime（提示词 §2.2：不每次调用新建）
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+# CancellationToken：提示词 §4 要求「取消不自动传播」，需协作式取消原语
+tokio-util = { version = "0.7", features = ["rt"] }
+# 事件时间戳的 RFC3339 格式化
+chrono = { version = "0.4", features = ["std"] }
+# 日志门面。鸿蒙上需接 hilog（见 core.rs 的 warn_line 注释），桌面回落 eprintln!
+log = "0.4"
+# judge-fingerprint binary 需要（算指纹）
+sha2 = "0.10"
+anyhow = "1"
+fjall = "3.1.12"
+
+[build-dependencies]
+# 生成 ArkTS 绑定（libhomework.so + index.d.ts）
+napi-build-ohos = "1.2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tempfile = "3"
+# 端到端测试用 redb 原语直读库核对落库结果（不能只信 getAlerts 的返回）。
+sha2 = "0.10"

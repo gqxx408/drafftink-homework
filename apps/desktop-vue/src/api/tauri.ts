@@ -23,6 +23,7 @@ import type {
   XlsxImportReportDto,
   CorrectionRowDto,
   P2pStatusDto,
+  TeacherCommentDto,
 } from '@/types'
 
 // ── 鉴权 ──
@@ -138,6 +139,37 @@ export async function importStudentsFile(classId: number): Promise<XlsxImportRep
   // null 的语义是"用户取消"，抛出才是"这事在浏览器里做不了"。
   if (!isTauri) throw new Error('浏览器预览模式不支持导入名单，请在桌面端使用')
   return invoke('import_students_file', { classId })
+}
+
+// ── 学期评语 / 教师寄语（crates/homework-core/src/commands/facade.rs） ──
+
+/**
+ * 读一名学生的学期评语；没写过返回 `null`（面板据此显示占位文案）。
+ *
+ * 学期名由 Rust 侧按班级推导，与总评 PDF 用同一个 `resolve_semester`，
+ * 所以前端既不用传 semester，也不该自己拼——拼错就出现「评语存 A 学期、报告画 B 学期」。
+ */
+export async function getTeacherComment(
+  classId: number,
+  studentId: number,
+): Promise<TeacherCommentDto | null> {
+  if (!isTauri) return null
+  return invoke('get_teacher_comment', { classId, studentId })
+}
+
+/**
+ * 写（或清空）一名学生的学期评语。
+ *
+ * `text` 传空串 = 清空（Rust 侧直接删行，不留空壳）。这不是"防呆"：
+ * 老师改主意了想撤掉一段话，比留个空框在 PDF 里更常见。
+ */
+export async function saveTeacherComment(
+  classId: number,
+  studentId: number,
+  text: string,
+): Promise<void> {
+  if (!isTauri) return
+  await invoke('save_teacher_comment', { classId, studentId, text })
 }
 
 // ── 错题分析（crates/homework-core/src/mistake） ──

@@ -32,7 +32,10 @@
 //!   否则同一个学生在同一科上会前后两条预警互相顶掉。
 
 use std::str::FromStr;
+use std::sync::Arc;
 
+use homework_ports::clock::{Clock, SystemClock};
+use homework_ports::snapshot::SnapshotRepository;
 use hub_core::rules::RuleCondition;
 use hub_core::store::SharedStore;
 use hub_core::warning_model::{
@@ -48,7 +51,7 @@ use crate::p2p::sync::{class_key_of, grade_from_class_name};
 use crate::subject::{canon, label as subject_label, parse as parse_subject};
 
 /// 规则时间窗口（小时）：与 hub 侧 `WarningRule` 默认值一致（14 天）。
-const WINDOW_HOURS: i64 = 336;
+pub(crate) const WINDOW_HOURS: i64 = 336;
 
 /// 业务阈值：来自 hub 的规则表，老师可改。
 ///
@@ -236,6 +239,10 @@ pub struct LocalWarningEngine {
     thresholds: RuleThresholds,
     /// 本机 PeerId：读远端投影时排除自己发的事件（同一笔成绩只算一次）。
     peer_id: String,
+    /// 业务时区（固定偏移）。窗口按它切日，**不是设备时区**——
+    /// 改造前用 `chrono::Local::now()`，同一份 hw.db 在不同时区的设备上
+    /// 会算出不同预警，直接违反「双端一致」。`None` = 用默认东八区。
+    clock: Option<Arc<dyn Clock>>,
 }
 
 impl LocalWarningEngine {
@@ -244,12 +251,96 @@ impl LocalWarningEngine {
             pool,
             thresholds,
             peer_id,
+            clock: None,
         }
+    }
+
+    /// 指定业务时区。跨端部署时两端必须传**同一个**时区字符串。
+    pub fn with_business_tz(mut self, tz: &str) -> Self {
+        self.clock = Some(Arc::new(SystemClock::from_config(tz)));
+        self
+    }
+
+    /// 注入时钟（测试用冻结时间）。
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
+    /// 生效的时钟：显式注入优先，否则默认东八区（**不是**设备时区）。
+    fn clock(&self) -> Arc<dyn Clock> {
+        self.clock
+            .clone()
+            .unwrap_or_else(|| Arc::new(SystemClock::default()))
     }
 
     /// 当前生效的阈值（排障/日志用）。
     pub fn thresholds(&self) -> RuleThresholds {
         self.thresholds
+    }
+
+    /// 走**纯判定层**评估（2026-10-03 起的主路径）。
+    ///
+    /// 与 [`LocalWarningEngine::evaluate_all`]（旧路径，SQL 与判定混写）的区别：
+    /// 这里把「读数据」交给 [`crate::hub::sqlx_repo::build_class_snapshot`]，
+    /// 把「判定」交给 [`crate::hub::decision::decide_class`]——
+    /// 后者是**两端共用的唯一一份**（移动端换 rusqlite 时判定逻辑不用重写）。
+    ///
+    /// 两条路径的输出由 `tests/warning_parity.rs` 逐字节比对锁定。
+    pub async fn evaluate_via_decision(
+        &self,
+        class_id: i32,
+        subject: Option<&str>,
+    ) -> anyhow::Result<Vec<LocalWarning>> {
+        let repo = crate::hub::sqlx_repo::SqlxSnapshotRepo::new(self.pool.clone());
+        let clock = self.clock();
+        let since = clock.days_ago(crate::hub::sqlx_repo::window_days());
+
+        let snap = crate::hub::sqlx_repo::build_class_snapshot(
+            &repo,
+            class_id,
+            subject,
+            &since,
+            &self.peer_id,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("造预警快照失败：{e}"))?;
+
+        // 班级不存在 → 快照为空 → 判定自然产出空决策
+        if snap.class_key.is_empty() {
+            return Ok(Vec::new());
+        }
+        let grade = grade_from_class_name(&snap.class.name).unwrap_or(0);
+        let decision = crate::hub::decision::decide_class(
+            &snap,
+            crate::hub::decision::Thresholds {
+                drop_threshold: self.thresholds.drop_threshold,
+                drop_consecutive: self.thresholds.drop_consecutive,
+                missing_count: self.thresholds.missing_count,
+                window_days: crate::hub::sqlx_repo::window_days(),
+            },
+            grade,
+        );
+
+        // ── 落库 ──
+        for w in &decision.upserts {
+            repo.upsert_warning(w).await.map_err(|e| {
+                anyhow::anyhow!("写预警 {} 失败：{e}", w.warning_id)
+            })?;
+        }
+        for id in &decision.acknowledge {
+            repo.acknowledge_warning(id).await.map_err(|e| {
+                anyhow::anyhow!("确认旧预警 {id} 失败：{e}")
+            })?;
+        }
+
+        // 返回值跟着筛选走：指定了学科就只回那一科
+        match subject.map(crate::subject::canon) {
+            Some(k) => {
+                crate::db::worker::get_warnings_by_class_subject(&self.pool, class_id, &k).await
+            }
+            None => get_warnings_by_class(&self.pool, class_id).await,
+        }
     }
 
     /// 为某个班级评估全部学生的预警，写入 `local_warnings`，并返回这个班的全部缓存预警。
@@ -417,11 +508,26 @@ impl LocalWarningEngine {
         // `obs.local_keys`，整表借用的话字段级借用检查会让两者冲突。
         let cur = obs.by_subject.entry(subject_key.to_string()).or_default();
         let local_class_id = self.class_id_of(student_id).await?;
-        let since = (chrono::Local::now() - chrono::Duration::hours(WINDOW_HOURS))
-            .format("%Y-%m-%d")
-            .to_string();
+        // 窗口起点走注入的时钟（**不是** `chrono::Local::now()`）：
+        // 旧代码用 Local 时，窗口随**设备时区**漂移——同一份 hw.db 在
+        // UTC+8 的桌面与 UTC+0 的手机上会算出不同预警，
+        // 而提示词 §8 要求「双端逐条一致」。见 tests/warning_parity.rs
+        // 的 test_window_is_device_timezone_independent。
+        let since = self.clock().days_ago(WINDOW_HOURS / 24);
 
         // ── 本机：submissions × assignments ──
+        //
+        // ⚠️ 学科过滤放在 Rust 层做，不下推到 SQL（2026-10-03 修，
+        // 见 tests/warning_parity.rs）：`subject_key` 是**归一化**后的桶键
+        // （`Chinese` / `Math` / `""`），而库里 `a.subject` 存的是原文
+        // （「语文」或 `Chinese` 两种写法都有）。归一化是 `canon()` 的职责，
+        // SQL 里没法表达，所以只能取回来再按 `canon(a.subject) == subject_key` 筛。
+        //
+        // 为什么必须筛：原先这里只按 `class_id + student_id` 过滤，把该生
+        // **所有学科**的成绩都塞进当前桶。一个语数外都教班里，张三的
+        // 语文 85→70 会在「英语桶」「数学桶」里各算一遍下滑，凭空多出 4 条
+        // 预警。这是 #82 参数化学科后一直没修的漏网 bug——
+        // 单科测试测不出来，只有多科数据才暴露。
         let local = sqlx::query(
             "SELECT a.date AS date, a.title AS title, a.exam_type AS exam_type,
                     a.subject AS subject, sub.status AS status, sub.score AS score
@@ -446,6 +552,11 @@ impl LocalWarningEngine {
             // 与科目无关，全登记——远端任何一科的重复事件都要能在这张集合里对上账。
             obs.local_keys
                 .insert(crate::p2p::sync::assignment_key(&date, &title));
+            // 学科过滤（见上方注释）：只把本学科的作业算进当前桶。
+            // 这一行是「语文下滑不会被算成英语下滑」的唯一保障。
+            if canon(&subject_raw) != subject_key {
+                continue;
+            }
             if status == "未交" {
                 if date >= since {
                     cur.missing_in_window += 1;
@@ -1063,9 +1174,22 @@ mod tests {
         sqlx::query("INSERT INTO students (id, class_id, name, student_number) VALUES (1, 1, '张三', '0001')")
             .execute(&pool).await.unwrap();
 
-        // 语文 + 数学两科各一次缺交（近 14 天）→ 缺交规则（阈值 2）在每科各触发一次
+        // 语文 + 数学**每科各 2 次**缺交（近 14 天）→ 缺交规则阈值 2，每科各触发一次。
+        //
+        // ⚠️ 这里必须是「每科 2 次」而不是「每科 1 次」（2026-10-03 修正）：
+        // 缺交阈值是 2，单科只有 1 次永远不达标。原数据每科只放 1 次，
+        // 之所以还能断言「各触发一次」，是因为当时**学科过滤还没修**
+        // （`collect_observations` 的 SQL 不按学科收窄），
+        // 两科的缺交被混进同一个桶凑成了 2 次。
+        // 那个 bug 修掉后（本文件 `canon(&subject_raw) != subject_key` 那行），
+        // 数据就必须补到真的够阈值——否则测试变成在测「阈值不生效」。
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-        for (aid, subj) in [(30, "语文"), (31, "Math")] {
+        for (aid, subj) in [
+            (30, "语文"),
+            (31, "语文"),
+            (32, "Math"),
+            (33, "Math"),
+        ] {
             sqlx::query(&format!(
                 "INSERT INTO assignments (id, class_id, date, subject, title, exam_type) VALUES ({aid}, 1, '{today}', '{subj}', '作业{aid}', 'homework')"
             ))
@@ -1112,6 +1236,16 @@ mod tests {
         assert!(
             missing.iter().all(|id| !id.contains("p2p-初一(2)-0001-model-") || id.contains("Chinese")),
             "缺交 id 不应被旧 id 顶掉：{missing:?}"
+        );
+
+        // 学科过滤的回归锁（2026-10-03 修的 #82 漏网 bug）：
+        // 每科**恰好**一条缺交预警，不多不少。
+        // 若学科过滤被改回「不按学科收窄」，两科的缺交会混进同一桶，
+        // 阈值 2 会被凑出来、warning_id 也会串科——这条断言会当场抓住。
+        assert_eq!(
+            missing.len(),
+            2,
+            "语文/数学各一条缺交预警，不应串科或重复：{missing:?}"
         );
 
         // 旧格式那一条（无学科段）必须被收尾成 Acknowledged，否则预警页两条重复

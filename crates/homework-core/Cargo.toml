@@ -46,6 +46,19 @@ thiserror = { workspace = true }
 # ── 学生画像中枢 school-hub：共享领域模型 + 预警模型（唯一预警判定来源）──
 hub-core = { workspace = true }
 
+# ── 平台无关端口：SnapshotRepository / Clock / DTO ──
+# 依赖方向恒为 core → ports。ports 不反向依赖 core（否则桌面 sqlx 与
+# 移动 rusqlite 两个世界会在端口层耦合，双端就编不过了）。
+homework-ports = { workspace = true }
+
+# ── 预警领域层（零 driver 依赖）：快照合并 + 唯一判定源 ──
+# 桌面 sqlx 与移动 rusqlite 这两个互斥 driver 都依赖它，
+# 判定逻辑全仓库只有一份（见 crates/homework-domain）。
+homework-domain = { workspace = true }
+
+# 实现 ports 的 async trait（宏展开必须与 ports 侧同一版本）
+async-trait = "0.1"
+
 # ── P2P 同步层：libp2p node + gossipsub + Ed25519 签名事件 + mDNS 发现 ──
 hub-p2p = { workspace = true }
 
@@ -81,6 +94,9 @@ sqlx = { version = "0.7", default-features = false, features = [
     "macros",
 ] }
 tempfile = "3"
+# 判定指纹（提示词 §8 双端一致）
+sha2 = "0.10"
+anyhow = "1"
 # 旧中心化 REST e2e 用例与共享交换目录测试用到 SDK
 hub-sdk = { workspace = true }
 # 冒烟/集成测试现场生成「学号/姓名」xlsx 样本
