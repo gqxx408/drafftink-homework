@@ -1,0 +1,24 @@
+[package]
+name = "homework-transport-tcp"
+version = "0.1.0"
+edition = "2021"
+
+# TCP 传输实现（规格 §2 目标结构里的 `homework-transport-tcp`）。
+#
+# 这是 `homework-ports::Transport` 端口的**具体实现**：只负责「怎么连」，
+# 不掺任何同步语义。将来升级 WebSocket（规格 §0 的演进路径）时，
+# 换掉本 crate 即可，`homework-sync` 一行不动。
+
+[dependencies]
+# 端口（本 crate 是实现方，依赖端口的 trait 定义）
+homework-ports = { path = "../homework-ports" }
+
+thiserror = { workspace = true }
+tracing = "0.1"
+# TCP + 超时 + 拆流
+tokio = { version = "1", features = ["net", "io-util", "time", "macros"] }
+# SO_KEEPALIVE 只能经 socket2 设（tokio 的 TcpStream 没暴露）
+socket2 = { version = "0.5", features = ["all"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "io-util", "time", "net", "sync"] }

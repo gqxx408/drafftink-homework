@@ -2,7 +2,7 @@
 name = "homework-storage-sqlite"
 version = "0.1.0"
 edition = "2021"
-description = "移动端纯 Rust 存储驱动：redb（嵌入式 ACID KV，零 C）实现 homework-ports 的 SnapshotRepository。桌面端继续用 sqlx，两者跑同一份逻辑 schema（驱动对拍保证语义一致）"
+description = "移动端纯 Rust 存储驱动：fjall（LSM-tree 嵌入式 ACID KV，零 C）实现 homework-ports 的 SnapshotRepository，并接入 homework-sync 的客户端存储端口（OutboxStore / LocalSink）。桌面端继续用 sqlx，两者跑同一份逻辑 schema（驱动对拍保证语义一致）"
 
 [dependencies]
 # ⚠️ 用显式 path 而不是 `{ workspace = true }`：本 crate 被 workspace 的
@@ -11,6 +11,11 @@ description = "移动端纯 Rust 存储驱动：redb（嵌入式 ACID KV，零 C
 homework-ports = { path = "../homework-ports" }
 # 判定层：与桌面端共用同一份（这正是「双判定源」不可能发生的结构保证）
 homework-domain = { path = "../homework-domain" }
+# 移动端 TCP 同步客户端端口的具体实现（OutboxStore / LocalSink 适配器）。
+# homework-sync 现在只依赖 hub-p2p-types + homework-ports（零 sqlx / 零 libp2p 网络栈），
+# 因此本 crate 引入它是**移动端安全**的——不会再把桌面端的 sqlx / libsqlite3-sys / libp2p
+# 拉进手机二进制。见仓库根 deny.toml + scripts/check-sync-deps.sh 的红线锁死。
+homework-sync = { path = "../homework-sync" }
 # ⚠️ 纯 Rust 嵌入式引擎（fjall 3.x，LSM-tree）：零 C、零 libsqlite3-sys，因此与桌面端
 # sqlx 的 libsqlite3-sys 0.26 **不再有符号冲突**——这正是当初本 crate 被
 # 排除在 workspace 之外的唯一原因。改用纯 Rust 引擎后该冲突消失（见根 Cargo.toml
@@ -37,3 +42,5 @@ serde_json = "1"
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+# 测试里造「真签名」事件（SyncEvent::new 需要 Ed25519 密钥对）。
+libp2p-identity = { version = "0.2", features = ["ed25519", "rand"] }

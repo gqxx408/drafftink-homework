@@ -1718,9 +1718,8 @@
       "error": false
     },
     "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\components\\Chrome.ets": {
-      "mtimeMs": 1792205058007.015,
+      "mtimeMs": 1792206061360.6345,
       "children": [
-        "C:\\Program Files\\Huawei\\DevEco Studio\\sdk\\default\\openharmony\\ets\\kits\\@kit.ArkUI.d.ts",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Theme.ets",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Nav.ets"
       ],
@@ -1734,10 +1733,7 @@
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\pages\\Alerts.ets",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\pages\\Index.ets"
       ],
-      "error": true,
-      "errorCodes": [
-        2305
-      ]
+      "error": false
     },
     "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\components\\Stats.ets": {
       "mtimeMs": 1791808463588.7903,
@@ -1765,13 +1761,12 @@
       "error": false
     },
     "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\components\\Cards.ets": {
-      "mtimeMs": 1792205106000.442,
+      "mtimeMs": 1792206061042.4712,
       "children": [
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Theme.ets",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Models.ets",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\components\\Chips.ets",
         "C:\\Program Files\\Huawei\\DevEco Studio\\sdk\\default\\openharmony\\ets\\api\\@ohos.router.d.ts",
-        "C:\\Program Files\\Huawei\\DevEco Studio\\sdk\\default\\openharmony\\ets\\kits\\@kit.ArkUI.d.ts",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Nav.ets"
       ],
       "parent": [
@@ -1779,10 +1774,7 @@
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\pages\\AssignmentList.ets",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\pages\\Alerts.ets"
       ],
-      "error": true,
-      "errorCodes": [
-        2305
-      ]
+      "error": false
     },
     "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\pages\\Dashboard.ets": {
       "mtimeMs": 1792205561017.3428,
@@ -1834,28 +1826,23 @@
       "error": false
     },
     "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\components\\Rows.ets": {
-      "mtimeMs": 1792205106006.442,
+      "mtimeMs": 1792206061664.1924,
       "children": [
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Theme.ets",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Models.ets",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\components\\Chips.ets",
         "C:\\Program Files\\Huawei\\DevEco Studio\\sdk\\default\\openharmony\\ets\\api\\@ohos.router.d.ts",
-        "C:\\Program Files\\Huawei\\DevEco Studio\\sdk\\default\\openharmony\\ets\\kits\\@kit.ArkUI.d.ts",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Nav.ets"
       ],
       "parent": [
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\pages\\AssignmentDetail.ets",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\pages\\StudentDetail.ets"
       ],
-      "error": true,
-      "errorCodes": [
-        2305
-      ]
+      "error": false
     },
     "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\pages\\AssignmentDetail.ets": {
-      "mtimeMs": 1792205268574.1538,
+      "mtimeMs": 1792206122478.9656,
       "children": [
-        "C:\\Program Files\\Huawei\\DevEco Studio\\sdk\\default\\openharmony\\ets\\kits\\@kit.ArkUI.d.ts",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Theme.ets",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Session.ets",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Nav.ets",
@@ -1869,15 +1856,11 @@
       "parent": [
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\pages\\Index.ets"
       ],
-      "error": true,
-      "errorCodes": [
-        2305
-      ]
+      "error": false
     },
     "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\pages\\StudentDetail.ets": {
-      "mtimeMs": 1792205303996.2668,
+      "mtimeMs": 1792206122481.9673,
       "children": [
-        "C:\\Program Files\\Huawei\\DevEco Studio\\sdk\\default\\openharmony\\ets\\kits\\@kit.ArkUI.d.ts",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Theme.ets",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Models.ets",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Repo.ets",
@@ -1891,10 +1874,7 @@
       "parent": [
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\pages\\Index.ets"
       ],
-      "error": true,
-      "errorCodes": [
-        2305
-      ]
+      "error": false
     },
     "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\pages\\Alerts.ets": {
       "mtimeMs": 1792205147206.3562,
@@ -2566,7 +2546,7 @@
       "error": false
     },
     "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Nav.ets": {
-      "mtimeMs": 1792204954430.805,
+      "mtimeMs": 1792206592265.413,
       "children": [
         "C:\\Program Files\\Huawei\\DevEco Studio\\sdk\\default\\openharmony\\ets\\kits\\@kit.ArkUI.d.ts"
       ],
@@ -2578,16 +2558,16 @@
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\components\\Rows.ets",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\pages\\StudentDetail.ets"
       ],
-      "error": true,
+      "error": false,
       "errorCodes": [
         8,
-        2305
+        2305,
+        38
       ]
     },
     "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\pages\\Index.ets": {
-      "mtimeMs": 1792205437350.841,
+      "mtimeMs": 1792206122484.9653,
       "children": [
-        "C:\\Program Files\\Huawei\\DevEco Studio\\sdk\\default\\openharmony\\ets\\kits\\@kit.ArkUI.d.ts",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Theme.ets",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Bootstrap.ets",
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\common\\Nav.ets",
@@ -2600,10 +2580,7 @@
         "C:\\My-project\\My-Project\\My-project\\drafftink\\bindings\\harmony-app\\entry\\src\\main\\ets\\pages\\StudentDetail.ets"
       ],
       "parent": [],
-      "error": true,
-      "errorCodes": [
-        2305
-      ]
+      "error": false
     },
     "C:\\Program Files\\Huawei\\DevEco Studio\\sdk\\default\\openharmony\\ets\\api\\@ohos.atomicservice.AtomicServiceNavigation.d.ets": {
       "mtimeMs": 1790018613000,

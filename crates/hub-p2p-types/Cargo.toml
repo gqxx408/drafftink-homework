@@ -1,0 +1,22 @@
+[package]
+name = "hub-p2p-types"
+version = "0.1.0"
+edition = "2021"
+description = "轻量 P2P 事件类型与溯源 id：SignedEvent / EventPayload / TraceId。零 sqlx、零 libp2p、零网络——只含类型，供手机端与桌面端共用，不含任何传输/存储实现。"
+license = "MIT"
+
+[dependencies]
+# ⚠️ 红线：本 crate 严禁出现 sqlx / libp2p / libsqlite3-sys。
+# 它的全部依赖都是纯 Rust、无原生代码（这是 homework-sync 能被手机端安全依赖的前提）。
+# 仅 Ed25519 密钥与签名验签（轻量，非 libp2p 网络栈）。
+# ⚠️ 必须显式开启 `peerid`：`PublicKey::to_peer_id()` 由该 feature 提供；在完整 workspace
+# 构建里它曾被 libp2p 间接开启，但本 crate 不得依赖其它 crate 来开 feature，故显式声明。
+# `rand` 用于测试里的 `Keypair::generate_ed25519()`（本 crate 自带单测，也得自包含）。
+libp2p-identity = { version = "0.2", features = ["ed25519", "peerid", "rand"] }
+# 时间戳（需 clock 给 Utc::now，serde 给 SignedEvent 序列化）。
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+# 仅用于 SignedEvent::new 的签名失败错误；实现 std::error::Error，可被 anyhow 自动转换。
+thiserror = "1"

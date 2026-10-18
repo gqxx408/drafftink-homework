@@ -43,11 +43,12 @@ const studentsMap: Record<number, StudentDto[]> = {
 
 const assignmentsMap: Record<number, AssignmentDto[]> = {
   1: [
-    { id: 1, date: '2026-09-01', title: '第一次作业', examType: 'homework' },
-    { id: 2, date: '2026-09-08', title: '随堂测 1', examType: 'quiz' },
-    { id: 3, date: '2026-09-15', title: '月考', examType: 'mock' },
+    { id: 1, date: '2026-09-01', title: '第一次作业', subject: '数学', examType: 'homework' },
+    { id: 2, date: '2026-09-08', title: '随堂测 1', subject: '数学', examType: 'quiz' },
+    { id: 3, date: '2026-09-15', title: '月考', subject: '数学', examType: 'mock' },
   ],
-  2: [{ id: 4, date: '2026-09-02', title: '第一次作业', examType: 'homework' }],
+  // 班 2 刻意留空 subject，预览「未填 → 回落类型标签」的分支
+  2: [{ id: 4, date: '2026-09-02', title: '第一次作业', subject: '', examType: 'homework' }],
 }
 
 // ── 鉴权 ──
@@ -143,12 +144,13 @@ export function deleteClass(classId: number): void {
 export function createAssignment(
   classId: number,
   date: string,
+  subject: string,
   content: string,
   examType: string,
 ): number {
   const arr = assignmentsMap[classId] ?? (assignmentsMap[classId] = [])
   const id = nextId++
-  arr.push({ id, date, title: content, examType })
+  arr.push({ id, date, title: content, subject, examType })
   assignmentsMap[classId] = [...arr] // 新引用触发刷新
   return id
 }

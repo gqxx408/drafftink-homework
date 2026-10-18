@@ -115,15 +115,23 @@ export async function deleteClass(classId: number): Promise<void> {
   await invoke('delete_class', { classId })
 }
 
-/** 新建一次作业，返回新作业 id。 */
+/** 新建一次作业，返回新作业 id。`subject` 可选（空/不传 = 未填，落库空串）。 */
 export async function createAssignment(
   classId: number,
   date: string,
   content: string,
   examType: string,
+  subject?: string,
 ): Promise<number> {
-  if (!isTauri) return mock.createAssignment(classId, date, content, examType)
-  return invoke('create_assignment', { classId, date, content, examType })
+  if (!isTauri)
+    return mock.createAssignment(classId, date, subject ?? '', content, examType)
+  return invoke('create_assignment', {
+    classId,
+    date,
+    content,
+    examType,
+    subject: subject ?? null,
+  })
 }
 
 /**

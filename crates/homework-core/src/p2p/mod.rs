@@ -16,6 +16,7 @@ pub mod node;
 pub mod outbox;
 pub mod peers;
 pub mod sync;
+pub mod sync_source;
 
 pub use discovery::{
     DiscoveryConfig, P2P_PORT, RESCAN_INTERVAL, run_discovery, probe_peer,
@@ -27,3 +28,4 @@ pub use sync::{
     ClassKey, P2pSync, class_key_of, grade_from_class_name, hub_student_id, load_class_keys,
     normalize_class_key, parse_wire_student_id, run_p2p_sync, wire_student_id,
 };
+pub use sync_source::DesktopEventSource;

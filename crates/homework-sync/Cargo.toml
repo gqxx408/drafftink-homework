@@ -1,0 +1,46 @@
+[package]
+name = "homework-sync"
+version = "0.1.0"
+edition = "2021"
+
+# 手机端 ↔ 电脑端 TCP 同步（规格：TCP同步协议实施提示词.md）。
+#
+# S1（协议层 + seq 幂等 + 状态机，不写网络代码）已完工；
+# S2 起引入 server.rs / client.rs / auth.rs / outbox.rs，开始真连 TCP。
+
+[dependencies]
+# ⚠️ 红线（提示词 §2 + 手机端零 C 目标）：本 crate **严禁**出现 sqlx / libp2p /
+# libsqlite3-sys。它只依赖轻量的事件类型 crate（SignedEvent / EventPayload / TraceId，
+# 零 sqlx/零 libp2p）与端口 crate，绝不依赖 hub-p2p（后者会经 hub-core 拉进 sqlx +
+# 整个 libp2p 网络栈，在 NDK 下重现 fjall 迁移要消除的 C 符号冲突与体积膨胀）。
+# 锁死手段：仓库根 `deny.toml` + `scripts/check-sync-deps.sh`。
+# - SignedEvent / EventPayload：P2P 的事件结构（Ed25519 签名 + 身份绑定）
+hub-p2p-types = { workspace = true }
+# Transport 端口（本 crate 只依赖端口，不依赖具体传输实现）
+homework-ports = { path = "../homework-ports" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# 认证 nonce 需要 CSPRNG（防重放的前提是不可预测）
+rand = "0.8"
+# Ed25519 签名挑战（规格 §6）
+libp2p-identity = { version = "0.2", features = ["ed25519"] }
+tracing = "0.1"
+# 帧编解码：tokio-util 的 Encoder/Decoder，两端同一套代码
+tokio-util = { version = "0.7", features = ["codec"] }
+bytes = "1"
+# S2：真 TCP（listener / stream / 超时 / select）
+tokio = { version = "1", features = ["net", "io-util", "time", "macros", "sync", "rt"] }
+futures = "0.3"
+# 原生 async fn in trait 不满足 dyn 兼容，Arc<dyn Trait> 建不起来；
+# async_trait 用 Box<dyn Future> 包装解决（本 crate 的端口需要 dyn）
+async-trait = "0.1"
+
+[dev-dependencies]
+# 故障注入：模拟 stream（半包/粘包/中途断开）
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "io-util", "time", "net", "sync"] }
+# 测试里要造「真签名」的事件来覆盖编解码——只在 dev-dependencies 加 rand 特征
+libp2p-identity = { version = "0.2", features = ["ed25519", "rand"] }
+# S2 集成测试：真 TCP 端到端
+homework-transport-tcp = { path = "../homework-transport-tcp" }

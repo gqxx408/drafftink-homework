@@ -49,16 +49,26 @@ export const TAB_SETUP: string = 'setup';
 let pendingAssignmentId: number = 0;
 let pendingStudentId: number = 0;
 
-/** 推入作业详情页 */
+/**
+ * 推入作业详情页。
+ *
+ * ⚠️ `param` 传 **`null`** 而不是对象字面量：`pushPathByName` 的第二个参数类型是
+ * `Object`，ArkTS 禁无类型对象字面量（`arkts-no-untyped-obj-literals`）。
+ * 且 param 在页面栈里会走**序列化**（class 实例的方法会丢），
+ * 官方建议「只传 ID、目标页自己查」——所以入参统一走下面的模块级持有者，
+ * 类型安全、不经过序列化。
+ *
+ * ⚠️ 别传 `undefined`（ArkTS 严格模式下会出问题），要「无参」就传 `null`。
+ */
 export function pushAssignmentDetail(stack: NavPathStack, assignmentId: number): void {
   pendingAssignmentId = assignmentId;
-  stack.pushPathByName(ROUTE_ASSIGNMENT_DETAIL, { assignmentId: assignmentId });
+  stack.pushPathByName(ROUTE_ASSIGNMENT_DETAIL, null);
 }
 
-/** 推入学生详情页 */
+/** 推入学生详情页（`param` 传 null 的理由同 `pushAssignmentDetail`） */
 export function pushStudentDetail(stack: NavPathStack, studentId: number): void {
   pendingStudentId = studentId;
-  stack.pushPathByName(ROUTE_STUDENT_DETAIL, { studentId: studentId });
+  stack.pushPathByName(ROUTE_STUDENT_DETAIL, null);
 }
 
 /** 取走作业 id 并清空（0 = 没有待用的入参，用调用方的 fallback） */

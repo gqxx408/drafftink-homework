@@ -1,7 +1,11 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
+import DashboardView from '@/views/DashboardView.vue'
+import AssignmentListView from '@/views/AssignmentListView.vue'
+import AssignmentDetailView from '@/views/AssignmentDetailView.vue'
+import StudentProfileView from '@/views/StudentProfileView.vue'
+import AlertsView from '@/views/AlertsView.vue'
 import ClassesView from '@/views/ClassesView.vue'
 import GradesView from '@/views/GradesView.vue'
-import WarningsView from '@/views/WarningsView.vue'
 import MistakeView from '@/views/MistakeView.vue'
 import KpManageView from '@/views/KpManageView.vue'
 import HeatmapView from '@/views/HeatmapView.vue'
@@ -12,14 +16,22 @@ import { store } from '@/store'
 const router = createRouter({
   history: createWebHashHistory(),
   routes: [
-    { path: '/', redirect: '/classes' },
+    { path: '/', redirect: '/dashboard' },
     { path: '/login', name: 'login', component: LoginView },
+    // ── 重构后的五个主页面（源：desktop-homework-ui/pages）──
+    { path: '/dashboard', name: 'dashboard', component: DashboardView },
+    { path: '/assignments', name: 'assignments', component: AssignmentListView },
+    { path: '/assignments/:id', name: 'assignment-detail', component: AssignmentDetailView },
+    { path: '/students/:id', name: 'student-profile', component: StudentProfileView },
+    { path: '/alerts', name: 'alerts', component: AlertsView },
+    // ── 既有功能页（侧边栏「数据分析」组直达）──
     { path: '/classes', name: 'classes', component: ClassesView },
     { path: '/grades', name: 'grades', component: GradesView },
-    { path: '/warnings', name: 'warnings', component: WarningsView },
     { path: '/mistakes', name: 'mistakes', component: MistakeView },
     { path: '/heatmap', name: 'heatmap', component: HeatmapView },
     { path: '/kp-manage', name: 'kp-manage', component: KpManageView },
+    // 旧「预警」路由改为跳转新的预警工作台（保留外链兼容）。
+    { path: '/warnings', redirect: '/alerts' },
   ],
 })
 

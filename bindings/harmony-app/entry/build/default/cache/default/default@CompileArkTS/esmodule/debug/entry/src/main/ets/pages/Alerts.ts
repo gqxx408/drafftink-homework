@@ -1,7 +1,7 @@
 if (!("finalizeConstruction" in ViewPU.prototype)) {
     Reflect.set(ViewPU.prototype, "finalizeConstruction", () => { });
 }
-interface Alerts_Params {
+interface AlertsPage_Params {
     all?: AlertItem[];
     filter?: AlertFilter;
 }
@@ -9,11 +9,11 @@ import { Skeleton, Space } from "@bundle:com.drafftink.homework/entry/ets/common
 import type { AlertItem, AlertFilter } from '../common/Models';
 import { classId } from "@bundle:com.drafftink.homework/entry/ets/common/Session";
 import { repo, filterAlerts, openAlertCount, ackedAlertCount } from "@bundle:com.drafftink.homework/entry/ets/common/Repo";
-import { TopBar, BottomNav, ROUTE_ALERTS } from "@bundle:com.drafftink.homework/entry/ets/components/Chrome";
+import { TopBar } from "@bundle:com.drafftink.homework/entry/ets/components/Chrome";
 import { FilterTab } from "@bundle:com.drafftink.homework/entry/ets/components/Chips";
 import { SummaryCard } from "@bundle:com.drafftink.homework/entry/ets/components/Stats";
 import { AlertCard } from "@bundle:com.drafftink.homework/entry/ets/components/Cards";
-class Alerts extends ViewPU {
+export class AlertsPage extends ViewPU {
     constructor(parent, params, __localStorage, elmtId = -1, paramsLambda = undefined, extraInfo) {
         super(parent, __localStorage, elmtId, extraInfo);
         if (typeof paramsLambda === "function") {
@@ -24,7 +24,7 @@ class Alerts extends ViewPU {
         this.setInitiallyProvidedValue(params);
         this.finalizeConstruction();
     }
-    setInitiallyProvidedValue(params: Alerts_Params) {
+    setInitiallyProvidedValue(params: AlertsPage_Params) {
         if (params.all !== undefined) {
             this.all = params.all;
         }
@@ -32,7 +32,7 @@ class Alerts extends ViewPU {
             this.filter = params.filter;
         }
     }
-    updateStateVars(params: Alerts_Params) {
+    updateStateVars(params: AlertsPage_Params) {
     }
     purgeVariableDependenciesOnElmtId(rmElmtId) {
         this.__all.purgeDependencyOnElmtId(rmElmtId);
@@ -89,7 +89,7 @@ class Alerts extends ViewPU {
                     let componentCall = new TopBar(this, {
                         title: '预警中心',
                         subtitle: `共 ${openAlertCount(this.all)} 条待处理`
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 47, col: 7 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 50, col: 7 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -130,7 +130,7 @@ class Alerts extends ViewPU {
                     let componentCall = new SummaryCard(this, {
                         label: '提交问题', value: `${this.countOf('missing')}`,
                         subtext: '未交 / 补交'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 56, col: 13 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 59, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -155,7 +155,7 @@ class Alerts extends ViewPU {
                     let componentCall = new SummaryCard(this, {
                         label: '订正问题', value: `${this.countOf('pending')}`,
                         subtext: '待订 / 二订'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 60, col: 13 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 63, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -188,7 +188,7 @@ class Alerts extends ViewPU {
                     let componentCall = new SummaryCard(this, {
                         label: '待处理', value: `${openAlertCount(this.all)}`,
                         subtext: '全部', accent: 'accent'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 69, col: 13 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 72, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -214,7 +214,7 @@ class Alerts extends ViewPU {
                     let componentCall = new SummaryCard(this, {
                         label: '🔴 紧急', value: `${this.countSeverity('High')}`,
                         subtext: '', accent: 'urgent'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 73, col: 13 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 76, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -240,7 +240,7 @@ class Alerts extends ViewPU {
                     let componentCall = new SummaryCard(this, {
                         label: '🟠 预警', value: `${this.countSeverity('Medium')}`,
                         subtext: '', accent: 'warn'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 77, col: 13 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 80, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -266,7 +266,7 @@ class Alerts extends ViewPU {
                     let componentCall = new SummaryCard(this, {
                         label: '已处理', value: `${ackedAlertCount(this.all)}`,
                         subtext: '', accent: 'ok'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 81, col: 13 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 84, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -300,7 +300,7 @@ class Alerts extends ViewPU {
                     let componentCall = new FilterTab(this, {
                         label: '全部', count: this.countOf('all'),
                         active: this.filter === 'all', onTap: () => this.filter = 'all'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 90, col: 13 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 93, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -326,7 +326,7 @@ class Alerts extends ViewPU {
                     let componentCall = new FilterTab(this, {
                         label: '提交问题', count: this.countOf('missing'),
                         active: this.filter === 'missing', onTap: () => this.filter = 'missing'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 94, col: 13 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 97, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -352,7 +352,7 @@ class Alerts extends ViewPU {
                     let componentCall = new FilterTab(this, {
                         label: '订正问题', count: this.countOf('pending'),
                         active: this.filter === 'pending', onTap: () => this.filter = 'pending'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 98, col: 13 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 101, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -378,7 +378,7 @@ class Alerts extends ViewPU {
                     let componentCall = new FilterTab(this, {
                         label: '成绩波动', count: this.countOf('fluctuate'),
                         active: this.filter === 'fluctuate', onTap: () => this.filter = 'fluctuate'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 102, col: 13 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 105, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -413,7 +413,7 @@ class Alerts extends ViewPU {
                 {
                     this.observeComponentCreation2((elmtId, isInitialRender) => {
                         if (isInitialRender) {
-                            let componentCall = new AlertCard(this, { item: a }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 112, col: 15 });
+                            let componentCall = new AlertCard(this, { item: a }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 115, col: 15 });
                             ViewPU.create(componentCall);
                             let paramsLambda = () => {
                                 return {
@@ -437,25 +437,6 @@ class Alerts extends ViewPU {
         Column.pop();
         Column.pop();
         Scroll.pop();
-        {
-            this.observeComponentCreation2((elmtId, isInitialRender) => {
-                if (isInitialRender) {
-                    let componentCall = new BottomNav(this, { active: ROUTE_ALERTS }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Alerts.ets", line: 124, col: 7 });
-                    ViewPU.create(componentCall);
-                    let paramsLambda = () => {
-                        return {
-                            active: ROUTE_ALERTS
-                        };
-                    };
-                    componentCall.paramsGenerator_ = paramsLambda;
-                }
-                else {
-                    this.updateStateVarsOfChildByElmtId(elmtId, {
-                        active: ROUTE_ALERTS
-                    });
-                }
-            }, { name: "BottomNav" });
-        }
         Column.pop();
     }
     rerender() {
@@ -463,8 +444,4 @@ class Alerts extends ViewPU {
     }
     public __resetStateVarsOnReuse__Internal(params: Object): void {
     }
-    static getEntryName(): string {
-        return "Alerts";
-    }
 }
-registerNamedRoute(() => new Alerts(undefined, {}), "", { bundleName: "com.drafftink.homework", moduleName: "entry", pagePath: "pages/Alerts", pageFullPath: "entry/src/main/ets/pages/Alerts", integratedHsp: "false", moduleType: "followWithHap" });

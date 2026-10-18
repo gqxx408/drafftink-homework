@@ -6,20 +6,21 @@ interface TimelineItem_Params {
     isLast?: boolean;
 }
 interface StudentRow_Params {
+    pathStack?: NavPathStack;
     data?: SubmissionDetail;
 }
 import { Skeleton, Space, Radius, TypeScale, Weight, levelColor, correctionColor } from "@bundle:com.drafftink.homework/entry/ets/common/Theme";
 import { emptySubmissionDetail, emptyStudentRecord } from "@bundle:com.drafftink.homework/entry/ets/common/Models";
 import type { SubmissionDetail, StudentRecord } from "@bundle:com.drafftink.homework/entry/ets/common/Models";
 import { StatusBadge } from "@bundle:com.drafftink.homework/entry/ets/components/Chips";
-import router from "@ohos:router";
-import { ROUTE_STUDENT_DETAIL } from "@bundle:com.drafftink.homework/entry/ets/components/Chrome";
+import { pushStudentDetail } from "@bundle:com.drafftink.homework/entry/ets/common/Nav";
 export class StudentRow extends ViewPU {
     constructor(parent, params, __localStorage, elmtId = -1, paramsLambda = undefined, extraInfo) {
         super(parent, __localStorage, elmtId, extraInfo);
         if (typeof paramsLambda === "function") {
             this.paramsGenerator_ = paramsLambda;
         }
+        this.__pathStack = this.initializeConsume('pathStack', "pathStack");
         this.__data = new SynchedPropertyObjectOneWayPU(params.data, this, "data");
         this.setInitiallyProvidedValue(params);
         this.finalizeConstruction();
@@ -33,12 +34,21 @@ export class StudentRow extends ViewPU {
         this.__data.reset(params.data);
     }
     purgeVariableDependenciesOnElmtId(rmElmtId) {
+        this.__pathStack.purgeDependencyOnElmtId(rmElmtId);
         this.__data.purgeDependencyOnElmtId(rmElmtId);
     }
     aboutToBeDeleted() {
+        this.__pathStack.aboutToBeDeleted();
         this.__data.aboutToBeDeleted();
         SubscriberManager.Get().delete(this.id__());
         this.aboutToBeDeletedInternal();
+    }
+    private __pathStack: ObservedPropertyAbstractPU<NavPathStack>;
+    get pathStack() {
+        return this.__pathStack.get();
+    }
+    set pathStack(newValue: NavPathStack) {
+        this.__pathStack.set(newValue);
     }
     private __data: SynchedPropertySimpleOneWayPU<SubmissionDetail>;
     get data() {
@@ -53,10 +63,7 @@ export class StudentRow extends ViewPU {
             Row.width('100%');
             Row.padding({ top: Space.S3, bottom: Space.S3 });
             Row.onClick(() => {
-                router.pushUrl({
-                    url: ROUTE_STUDENT_DETAIL,
-                    params: { classId: 1, studentId: this.data.studentId }
-                });
+                pushStudentDetail(this.pathStack, this.data.studentId);
             });
         }, Row);
         this.observeComponentCreation2((elmtId, isInitialRender) => {
@@ -123,7 +130,7 @@ export class StudentRow extends ViewPU {
         {
             this.observeComponentCreation2((elmtId, isInitialRender) => {
                 if (isInitialRender) {
-                    let componentCall = new StatusBadge(this, { text: this.data.status, kind: 'submit' }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Rows.ets", line: 54, col: 9 });
+                    let componentCall = new StatusBadge(this, { text: this.data.status, kind: 'submit' }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Rows.ets", line: 55, col: 9 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -143,7 +150,7 @@ export class StudentRow extends ViewPU {
         {
             this.observeComponentCreation2((elmtId, isInitialRender) => {
                 if (isInitialRender) {
-                    let componentCall = new StatusBadge(this, { text: this.data.correctionStatus, kind: 'correction' }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Rows.ets", line: 55, col: 9 });
+                    let componentCall = new StatusBadge(this, { text: this.data.correctionStatus, kind: 'correction' }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Rows.ets", line: 56, col: 9 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -168,6 +175,7 @@ export class StudentRow extends ViewPU {
         this.updateDirtyElements();
     }
     public __resetStateVarsOnReuse__Internal(params: Object): void {
+        this.__reInitializeConsume__Internal('pathStack', "pathStack");
     }
 }
 export class TimelineItem extends ViewPU {
@@ -314,7 +322,7 @@ export class TimelineItem extends ViewPU {
         {
             this.observeComponentCreation2((elmtId, isInitialRender) => {
                 if (isInitialRender) {
-                    let componentCall = new StatusBadge(this, { text: this.data.status, kind: 'submit' }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Rows.ets", line: 119, col: 11 });
+                    let componentCall = new StatusBadge(this, { text: this.data.status, kind: 'submit' }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Rows.ets", line: 117, col: 11 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {

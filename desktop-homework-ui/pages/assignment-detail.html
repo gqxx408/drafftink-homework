@@ -1,0 +1,1651 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>作业详情 - 数学单元测试</title>
+    <style id="theme-vars">
+/* ============================================================
+ * 作业统计桌面端 - 品牌样式（沿用现有暗色设计系统）
+ * ============================================================ */
+
+:root {
+  /* ── 骨架色 ── */
+  --hw-bg: #14161a;
+  --hw-panel: #1c1f26;
+  --hw-panel-2: #232733;
+  --hw-border: #2c3140;
+  --hw-text-primary: #e6e8ee;
+  --hw-text-muted: #9aa3b2;
+  --hw-accent: #4c8dff;
+
+  /* ── 预警语义色 ── */
+  --hw-level-urgent: #ff5c5c;
+  --hw-level-warn: #ffd166;
+  --hw-level-watch: #b8a13c;
+  --hw-level-ok: #8ce99a;
+
+  /* ── 错因语义色 ── */
+  --hw-cause-concept: #c77dff;
+  --hw-cause-compute: #4c8dff;
+  --hw-cause-read: #f4a261;
+  --hw-cause-careless: #9aa3b2;
+
+  /* ── 提交状态色 ── */
+  --hw-status-submitted: #8ce99a;
+  --hw-status-missing: #ff5c5c;
+  --hw-status-late: #ffd166;
+  --hw-status-exempt: #9aa3b2;
+
+  /* ── 订正状态色 ── */
+  --hw-correction-done: #8ce99a;
+  --hw-correction-pending: #ffd166;
+  --hw-correction-re: #ff5c5c;
+  --hw-correction-none: #9aa3b2;
+
+  /* ── 圆角 ── */
+  --hw-radius-sm: 4px;
+  --hw-radius-md: 8px;
+  --hw-radius-lg: 12px;
+  --hw-radius-xl: 14px;
+  --hw-radius-full: 9999px;
+
+  /* ── 间距 ── */
+  --hw-space-1: 4px;
+  --hw-space-2: 8px;
+  --hw-space-3: 12px;
+  --hw-space-4: 16px;
+  --hw-space-5: 20px;
+  --hw-space-6: 24px;
+  --hw-space-8: 32px;
+}
+
+/* ── 语义别名 ── */
+:root {
+  --color-background: var(--hw-bg);
+  --color-foreground: var(--hw-text-primary);
+  --color-card: var(--hw-panel);
+  --color-card-foreground: var(--hw-text-primary);
+  --color-popover: var(--hw-panel);
+  --color-popover-foreground: var(--hw-text-primary);
+  --color-primary: var(--hw-accent);
+  --color-primary-foreground: #ffffff;
+  --color-muted: var(--hw-panel-2);
+  --color-muted-foreground: var(--hw-text-muted);
+  --color-border: var(--hw-border);
+  --color-input: var(--hw-border);
+  --color-ring: var(--hw-accent);
+  --color-success: var(--hw-level-ok);
+  --color-warning: var(--hw-level-warn);
+  --color-error: var(--hw-level-urgent);
+  --color-info: var(--hw-accent);
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-full: 9999px;
+}
+
+:root {
+  --font-sans: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", monospace;
+}
+
+html {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--hw-text-primary);
+  background: var(--hw-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ── 字号层级（桌面端） ── */
+.text-display-lg { font-size: 32px; line-height: 40px; font-weight: 700; letter-spacing: -0.02em; }
+.text-display-md { font-size: 24px; line-height: 32px; font-weight: 600; }
+.text-title-lg { font-size: 18px; line-height: 26px; font-weight: 600; }
+.text-title-md { font-size: 15px; line-height: 22px; font-weight: 500; }
+.text-title-sm { font-size: 13px; line-height: 18px; font-weight: 500; }
+.text-body-lg { font-size: 14px; line-height: 20px; font-weight: 400; }
+.text-body-md { font-size: 13px; line-height: 18px; font-weight: 400; }
+.text-body-sm { font-size: 12px; line-height: 16px; font-weight: 400; }
+.text-label-lg { font-size: 13px; line-height: 18px; font-weight: 500; }
+.text-label-md { font-size: 12px; line-height: 16px; font-weight: 500; }
+.text-label-sm { font-size: 11px; line-height: 14px; font-weight: 500; }
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+.text-primary { color: var(--hw-text-primary); }
+.text-muted { color: var(--hw-text-muted); }
+.text-accent { color: var(--hw-accent); }
+.text-success { color: var(--hw-level-ok); }
+.text-warning { color: var(--hw-level-warn); }
+.text-error { color: var(--hw-level-urgent); }
+
+.bg-bg { background-color: var(--hw-bg); }
+.bg-panel { background-color: var(--hw-panel); }
+.bg-panel-2 { background-color: var(--hw-panel-2); }
+.bg-border { background-color: var(--hw-border); }
+
+.border-border { border-color: var(--hw-border); }
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--hw-border); border-radius: 9999px; }
+::-webkit-scrollbar-thumb:hover { background: #3a4152; }
+
+/* ── 侧边栏（桌面端特有） ── */
+.sidebar {
+  width: 220px;
+  background: var(--hw-panel);
+  border-right: 1px solid var(--hw-border);
+  flex-shrink: 0;
+}
+.sidebar-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  border-radius: 8px;
+  color: var(--hw-text-muted);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.sidebar-item:hover { background: var(--hw-panel-2); color: var(--hw-text-primary); }
+.sidebar-item.active {
+  background: rgba(76, 141, 255, 0.12);
+  color: var(--hw-accent);
+  font-weight: 500;
+}
+.sidebar-icon { width: 18px; height: 18px; flex-shrink: 0; }
+
+/* ── 桌面端表格样式 ── */
+.dt-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+}
+.dt-table th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 12px;
+  color: var(--hw-text-muted);
+  padding: 10px 12px;
+  background: var(--hw-panel-2);
+  border-bottom: 1px solid var(--hw-border);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.dt-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--hw-border);
+  vertical-align: middle;
+}
+.dt-table tbody tr:hover {
+  background: rgba(76, 141, 255, 0.04);
+}
+.dt-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* ── 进度条（桌面端更细） ── */
+.progress-bar {
+  height: 6px;
+  background: var(--hw-panel-2);
+  border-radius: 9999px;
+  overflow: hidden;
+  position: relative;
+}
+.progress-bar .fill {
+  height: 100%;
+  border-radius: 9999px;
+  transition: width 0.3s;
+}
+.progress-segmented {
+  height: 6px;
+  border-radius: 9999px;
+  overflow: hidden;
+  display: flex;
+}
+.progress-segmented .seg {
+  height: 100%;
+}
+.progress-segmented .seg-green { background: var(--hw-level-ok); }
+.progress-segmented .seg-orange { background: var(--hw-level-warn); }
+.progress-segmented .seg-red { background: var(--hw-level-urgent); }
+.progress-segmented .seg-gray { background: var(--hw-text-muted); opacity: 0.3; }
+
+/* ── 状态徽章（桌面端更小） ── */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.badge-green { background: rgba(140, 233, 154, 0.15); color: var(--hw-level-ok); }
+.badge-orange { background: rgba(255, 209, 102, 0.15); color: var(--hw-level-warn); }
+.badge-red { background: rgba(255, 92, 92, 0.15); color: var(--hw-level-urgent); }
+.badge-gray { background: rgba(154, 163, 178, 0.15); color: var(--hw-text-muted); }
+.badge-blue { background: rgba(76, 141, 255, 0.15); color: var(--hw-accent); }
+
+/* ── 严重度圆点 ── */
+.sev-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.sev-urgent { background: var(--hw-level-urgent); box-shadow: 0 0 6px rgba(255,92,92,0.5); }
+.sev-warn { background: var(--hw-level-warn); }
+.sev-watch { background: var(--hw-level-watch); }
+.sev-ok { background: var(--hw-level-ok); }
+
+/* ── 左侧色条 ── */
+.accent-bar {
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  flex-shrink: 0;
+}
+
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.1/dist/index.global.js"></script>
+    <script src="https://unpkg.com/lucide@1.8.0/dist/umd/lucide.min.js"></script>
+    <style type="text/tailwindcss">
+  @theme inline {
+    --color-accent: var(--hw-accent);
+    --color-border: var(--hw-border);
+    --color-background: var(--hw-bg);
+    --color-foreground: var(--color-foreground);
+    --color-card: var(--color-card);
+    --color-card-foreground: var(--color-card-foreground);
+    --color-popover: var(--color-popover);
+    --color-popover-foreground: var(--color-popover-foreground);
+    --color-primary: var(--color-primary);
+    --color-primary-foreground: var(--color-primary-foreground);
+    --color-muted: var(--color-muted);
+    --color-muted-foreground: var(--color-muted-foreground);
+    --color-input: var(--color-input);
+    --color-ring: var(--color-ring);
+    --radius-sm: var(--hw-radius-sm);
+    --radius-md: var(--hw-radius-md);
+    --radius-lg: var(--hw-radius-lg);
+    --radius-xl: var(--hw-radius-xl);
+  }
+  @layer base {
+    body { background: var(--hw-bg); color: var(--hw-text-primary); }
+    td, th { @apply break-words; word-break: break-all; word-break: auto-phrase; }
+    th { @apply whitespace-nowrap; }
+  }
+    </style>
+    <style id="semantic-token-fallback">
+      .bg-accent { background-color: var(--hw-accent); }
+      .text-accent { color: var(--hw-accent); }
+      .border-accent { border-color: var(--hw-accent); }
+      .ring-accent { --tw-ring-color: var(--hw-accent); }
+      .bg-border { background-color: var(--hw-border); }
+      .text-border { color: var(--hw-border); }
+      .border-border { border-color: var(--hw-border); }
+      .ring-border { --tw-ring-color: var(--hw-border); }
+      .bg-background { background-color: var(--hw-bg); }
+      .text-background { color: var(--hw-bg); }
+      .border-background { border-color: var(--hw-bg); }
+      .ring-background { --tw-ring-color: var(--hw-bg); }
+      .bg-foreground { background-color: var(--color-foreground); }
+      .text-foreground { color: var(--color-foreground); }
+      .border-foreground { border-color: var(--color-foreground); }
+      .ring-foreground { --tw-ring-color: var(--color-foreground); }
+      .bg-card { background-color: var(--color-card); }
+      .text-card { color: var(--color-card); }
+      .border-card { border-color: var(--color-card); }
+      .ring-card { --tw-ring-color: var(--color-card); }
+      .bg-card-foreground { background-color: var(--color-card-foreground); }
+      .text-card-foreground { color: var(--color-card-foreground); }
+      .border-card-foreground { border-color: var(--color-card-foreground); }
+      .ring-card-foreground { --tw-ring-color: var(--color-card-foreground); }
+      .bg-popover { background-color: var(--color-popover); }
+      .text-popover { color: var(--color-popover); }
+      .border-popover { border-color: var(--color-popover); }
+      .ring-popover { --tw-ring-color: var(--color-popover); }
+      .bg-popover-foreground { background-color: var(--color-popover-foreground); }
+      .text-popover-foreground { color: var(--color-popover-foreground); }
+      .border-popover-foreground { border-color: var(--color-popover-foreground); }
+      .ring-popover-foreground { --tw-ring-color: var(--color-popover-foreground); }
+      .bg-primary { background-color: var(--color-primary); }
+      .text-primary { color: var(--color-primary); }
+      .border-primary { border-color: var(--color-primary); }
+      .ring-primary { --tw-ring-color: var(--color-primary); }
+      .bg-primary-foreground { background-color: var(--color-primary-foreground); }
+      .text-primary-foreground { color: var(--color-primary-foreground); }
+      .border-primary-foreground { border-color: var(--color-primary-foreground); }
+      .ring-primary-foreground { --tw-ring-color: var(--color-primary-foreground); }
+      .bg-muted { background-color: var(--color-muted); }
+      .text-muted { color: var(--color-muted); }
+      .border-muted { border-color: var(--color-muted); }
+      .ring-muted { --tw-ring-color: var(--color-muted); }
+      .bg-muted-foreground { background-color: var(--color-muted-foreground); }
+      .text-muted-foreground { color: var(--color-muted-foreground); }
+      .border-muted-foreground { border-color: var(--color-muted-foreground); }
+      .ring-muted-foreground { --tw-ring-color: var(--color-muted-foreground); }
+      .bg-input { background-color: var(--color-input); }
+      .text-input { color: var(--color-input); }
+      .border-input { border-color: var(--color-input); }
+      .ring-input { --tw-ring-color: var(--color-input); }
+      .bg-ring { background-color: var(--color-ring); }
+      .text-ring { color: var(--color-ring); }
+      .border-ring { border-color: var(--color-ring); }
+      .ring-ring { --tw-ring-color: var(--color-ring); }
+    </style>
+    <style>
+      .no-scrollbar::-webkit-scrollbar { display: none; }
+      .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+      [data-icon] {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        -webkit-mask-size: contain;
+        mask-size: contain;
+        -webkit-mask-repeat: no-repeat;
+        mask-repeat: no-repeat;
+        -webkit-mask-position: center;
+        mask-position: center;
+        background-color: currentColor;
+      }
+    </style>
+</head>
+<body>
+
+<div class="app-container">
+  <!-- 侧边栏 -->
+  <aside class="sidebar">
+    <div class="sidebar-logo">
+      <div class="sidebar-logo-icon">作</div>
+      <span class="sidebar-logo-text">作业统计</span>
+    </div>
+
+    <div class="sidebar-section-title">概览</div>
+    <div class="sidebar-item">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+      </span>
+      <span>数据看板</span>
+    </div>
+
+    <div class="sidebar-section-title">作业管理</div>
+    <div class="sidebar-item active" data-dom-id="nav-assignments">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="15" y2="17"/></svg>
+      </span>
+      <span>作业列表</span>
+      <span class="badge-count">5</span>
+    </div>
+    <div class="sidebar-item">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+      </span>
+      <span>学生管理</span>
+    </div>
+    <div class="sidebar-item">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+      </span>
+      <span>订正追踪</span>
+    </div>
+
+    <div class="sidebar-section-title">分析</div>
+    <div class="sidebar-item">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+      </span>
+      <span>成绩分析</span>
+    </div>
+    <div class="sidebar-item">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M16 16s-1.5-2-4-2-4 2-4 2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+      </span>
+      <span>错因分析</span>
+    </div>
+
+    <div class="sidebar-section-title">设置</div>
+    <div class="sidebar-item">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </span>
+      <span>系统设置</span>
+    </div>
+
+    <div class="sidebar-footer">
+      <div class="user-card">
+        <div class="user-avatar">李</div>
+        <div class="user-info">
+          <div class="user-name">李老师</div>
+          <div class="user-role">初三数学</div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 主内容区 -->
+  <main class="main-content">
+    <!-- 面包屑 + 标题行 -->
+    <div class="page-header">
+      <div>
+        <div class="breadcrumb">
+          <span>作业列表</span>
+          <span class="sep">›</span>
+          <span class="current">数学单元测试</span>
+        </div>
+        <h1 class="page-title">数学单元测试</h1>
+      </div>
+      <div class="page-actions">
+        <button class="btn btn-secondary btn-sm">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          导出成绩
+        </button>
+        <button class="btn btn-primary btn-sm" data-dom-id="btn-remind">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          发送订正提醒
+        </button>
+        <button class="btn btn-ghost btn-icon btn-sm">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- 统计卡片区域 -->
+    <div class="stats-grid">
+      <!-- 左侧：提交统计 -->
+      <div class="stat-card">
+        <div class="stat-card-header">
+          <div class="stat-card-title">提交情况</div>
+          <div class="stat-card-subtitle">共 42 人</div>
+        </div>
+        <div class="stat-big-row">
+          <div class="stat-big-number success">95%</div>
+          <div class="stat-sub-number">40 / 42</div>
+        </div>
+        <div class="progress-bar">
+          <div class="fill" style="width: 95%;"></div>
+        </div>
+        <div class="stat-legend">
+          <div class="legend-item">
+            <span class="legend-dot green"></span>
+            <span>已交 40</span>
+          </div>
+          <div class="legend-item">
+            <span class="legend-dot red"></span>
+            <span>未交 2</span>
+          </div>
+          <div class="legend-item">
+            <span class="legend-dot orange"></span>
+            <span>补交 3</span>
+          </div>
+          <span class="legend-note">含在已交内</span>
+        </div>
+      </div>
+
+      <!-- 右侧：订正统计 -->
+      <div class="stat-card">
+        <div class="stat-card-header">
+          <div class="stat-card-title">订正情况</div>
+          <div class="stat-card-subtitle">已交 40 人中</div>
+        </div>
+        <div class="stat-big-row">
+          <div class="stat-big-number warning">70%</div>
+          <div class="stat-sub-number">28 / 40</div>
+        </div>
+        <div class="progress-segmented">
+          <div class="seg seg-green" style="width: 70%;"></div>
+          <div class="seg seg-orange" style="width: 25%;"></div>
+          <div class="seg seg-red" style="width: 5%;"></div>
+        </div>
+        <div class="stat-legend">
+          <div class="legend-item">
+            <span class="legend-dot green"></span>
+            <span>已订正 28</span>
+          </div>
+          <div class="legend-item">
+            <span class="legend-dot orange"></span>
+            <span>待订正 10</span>
+          </div>
+          <div class="legend-item">
+            <span class="legend-dot red"></span>
+            <span>二次订正 2</span>
+          </div>
+          <div class="legend-item">
+            <span class="legend-dot gray"></span>
+            <span>无需订正 2</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 筛选工具栏 -->
+    <div class="filter-toolbar">
+      <div class="filter-tabs">
+        <div class="filter-tab active">
+          全部<span class="count">42</span>
+        </div>
+        <div class="filter-tab">
+          未交<span class="count">2</span>
+        </div>
+        <div class="filter-tab">
+          待订正<span class="count">10</span>
+        </div>
+        <div class="filter-tab">
+          二次订正<span class="count">2</span>
+        </div>
+        <div class="filter-tab">
+          已订正<span class="count">28</span>
+        </div>
+      </div>
+
+      <div class="search-input-wrap">
+        <span class="search-icon">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        </span>
+        <input type="text" class="search-input" placeholder="搜索学生...">
+      </div>
+
+      <div class="toolbar-right">
+        <div class="sort-dropdown">
+          <span>排序：学号</span>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        </div>
+        <button class="btn btn-secondary btn-sm">批量催交</button>
+        <button class="btn btn-secondary btn-sm">批量标记</button>
+      </div>
+    </div>
+
+    <!-- 学生表格 -->
+    <div class="table-container">
+      <table class="dt-table">
+        <thead>
+          <tr>
+            <th class="col-checkbox text-center">
+              <div class="checkbox" style="margin: 0 auto;"></div>
+            </th>
+            <th class="col-student">学生</th>
+            <th class="col-submit-status">提交状态</th>
+            <th class="col-score text-right">成绩</th>
+            <th class="col-correction-status">订正状态</th>
+            <th class="col-cause">错因</th>
+            <th class="col-correction-count text-center">订正次数</th>
+            <th class="col-action text-right">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <!-- 1. 张明轩 -->
+          <tr data-dom-id="student-row-1">
+            <td class="text-center"><div class="checkbox"></div></td>
+            <td>
+              <div class="student-cell">
+                <span class="sev-dot sev-watch" title="关注"></span>
+                <div class="student-info">
+                  <div class="student-name">张明轩</div>
+                  <div class="student-id">20260101</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="badge badge-green">已交</span></td>
+            <td class="text-right score-cell score-high">92</td>
+            <td><span class="badge badge-green">已订正</span></td>
+            <td>
+              <div class="cause-tags">
+                <span class="cause-tag cause-concept">概念1</span>
+                <span class="cause-tag cause-compute">计算1</span>
+              </div>
+            </td>
+            <td class="text-center correction-count has">1次</td>
+            <td class="text-right">
+              <div class="action-cell">
+                <a class="link-view">查看</a>
+                <button class="btn btn-ghost btn-sm">提醒</button>
+              </div>
+            </td>
+          </tr>
+
+          <!-- 2. 李思琪 -->
+          <tr>
+            <td class="text-center"><div class="checkbox"></div></td>
+            <td>
+              <div class="student-cell">
+                <span class="sev-dot sev-none"></span>
+                <div class="student-info">
+                  <div class="student-name">李思琪</div>
+                  <div class="student-id">20260102</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="badge badge-green">已交</span></td>
+            <td class="text-right score-cell score-high">88</td>
+            <td><span class="badge badge-green">已订正</span></td>
+            <td>
+              <div class="cause-tags">
+                <span class="cause-tag cause-compute">计算2</span>
+              </div>
+            </td>
+            <td class="text-center correction-count has">1次</td>
+            <td class="text-right">
+              <div class="action-cell">
+                <a class="link-view">查看</a>
+                <button class="btn btn-ghost btn-sm">提醒</button>
+              </div>
+            </td>
+          </tr>
+
+          <!-- 3. 王浩然 - 未交 -->
+          <tr data-dom-id="student-row-3">
+            <td class="text-center"><div class="checkbox"></div></td>
+            <td>
+              <div class="student-cell">
+                <span class="sev-dot sev-urgent" title="紧急"></span>
+                <div class="student-info">
+                  <div class="student-name">王浩然</div>
+                  <div class="student-id">20260103</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="badge badge-red">未交</span></td>
+            <td class="text-right score-cell score-none">—</td>
+            <td><span class="badge badge-gray">无需订正</span></td>
+            <td>
+              <div class="cause-tags">
+                <span class="text-muted" style="font-size: 12px;">—</span>
+              </div>
+            </td>
+            <td class="text-center correction-count">—</td>
+            <td class="text-right">
+              <div class="action-cell">
+                <a class="link-view">查看</a>
+                <button class="btn btn-secondary btn-sm">催交</button>
+              </div>
+            </td>
+          </tr>
+
+          <!-- 4. 刘雨萱 -->
+          <tr>
+            <td class="text-center"><div class="checkbox"></div></td>
+            <td>
+              <div class="student-cell">
+                <span class="sev-dot sev-warn" title="预警"></span>
+                <div class="student-info">
+                  <div class="student-name">刘雨萱</div>
+                  <div class="student-id">20260104</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="badge badge-green">已交</span></td>
+            <td class="text-right score-cell score-mid">76</td>
+            <td><span class="badge badge-orange">待订正</span></td>
+            <td>
+              <div class="cause-tags">
+                <span class="cause-tag cause-concept">概念2</span>
+              </div>
+            </td>
+            <td class="text-center correction-count">0次</td>
+            <td class="text-right">
+              <div class="action-cell">
+                <a class="link-view">查看</a>
+                <button class="btn btn-secondary btn-sm">提醒</button>
+              </div>
+            </td>
+          </tr>
+
+          <!-- 5. 陈志远 - 补交 -->
+          <tr>
+            <td class="text-center"><div class="checkbox"></div></td>
+            <td>
+              <div class="student-cell">
+                <span class="sev-dot sev-none"></span>
+                <div class="student-info">
+                  <div class="student-name">陈志远</div>
+                  <div class="student-id">20260105</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="badge badge-orange">补交</span></td>
+            <td class="text-right score-cell score-high">85</td>
+            <td><span class="badge badge-green">已订正</span></td>
+            <td>
+              <div class="cause-tags">
+                <span class="cause-tag cause-compute">计算1</span>
+                <span class="cause-tag cause-read">审题1</span>
+              </div>
+            </td>
+            <td class="text-center correction-count has">1次</td>
+            <td class="text-right">
+              <div class="action-cell">
+                <a class="link-view">查看</a>
+                <button class="btn btn-ghost btn-sm">提醒</button>
+              </div>
+            </td>
+          </tr>
+
+          <!-- 6. 杨雪婷 -->
+          <tr>
+            <td class="text-center"><div class="checkbox"></div></td>
+            <td>
+              <div class="student-cell">
+                <span class="sev-dot sev-none"></span>
+                <div class="student-info">
+                  <div class="student-name">杨雪婷</div>
+                  <div class="student-id">20260106</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="badge badge-green">已交</span></td>
+            <td class="text-right score-cell score-high">95</td>
+            <td><span class="badge badge-green">已订正</span></td>
+            <td>
+              <div class="cause-tags">
+                <span class="cause-tag cause-careless">粗心1</span>
+              </div>
+            </td>
+            <td class="text-center correction-count has">1次</td>
+            <td class="text-right">
+              <div class="action-cell">
+                <a class="link-view">查看</a>
+                <button class="btn btn-ghost btn-sm">提醒</button>
+              </div>
+            </td>
+          </tr>
+
+          <!-- 7. 赵子轩 - 二次订正 -->
+          <tr>
+            <td class="text-center"><div class="checkbox"></div></td>
+            <td>
+              <div class="student-cell">
+                <span class="sev-dot sev-urgent" title="紧急"></span>
+                <div class="student-info">
+                  <div class="student-name">赵子轩</div>
+                  <div class="student-id">20260107</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="badge badge-green">已交</span></td>
+            <td class="text-right score-cell score-low">68</td>
+            <td><span class="badge badge-red">二次订正</span></td>
+            <td>
+              <div class="cause-tags">
+                <span class="cause-tag cause-concept">概念3</span>
+                <span class="cause-tag cause-compute">计算1</span>
+              </div>
+            </td>
+            <td class="text-center correction-count has">2次</td>
+            <td class="text-right">
+              <div class="action-cell">
+                <a class="link-view">查看</a>
+                <button class="btn btn-secondary btn-sm">提醒</button>
+              </div>
+            </td>
+          </tr>
+
+          <!-- 8. 黄诗涵 - 免做 -->
+          <tr>
+            <td class="text-center"><div class="checkbox"></div></td>
+            <td>
+              <div class="student-cell">
+                <span class="sev-dot sev-none"></span>
+                <div class="student-info">
+                  <div class="student-name">黄诗涵</div>
+                  <div class="student-id">20260108</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="badge badge-gray">免做</span></td>
+            <td class="text-right score-cell score-none">—</td>
+            <td><span class="badge badge-gray">无需订正</span></td>
+            <td>
+              <div class="cause-tags">
+                <span class="text-muted" style="font-size: 12px;">—</span>
+              </div>
+            </td>
+            <td class="text-center correction-count">—</td>
+            <td class="text-right">
+              <div class="action-cell">
+                <a class="link-view">查看</a>
+                <button class="btn btn-ghost btn-sm" disabled style="opacity: 0.5; cursor: not-allowed;">提醒</button>
+              </div>
+            </td>
+          </tr>
+
+          <!-- 9. 周俊杰 -->
+          <tr>
+            <td class="text-center"><div class="checkbox"></div></td>
+            <td>
+              <div class="student-cell">
+                <span class="sev-dot sev-none"></span>
+                <div class="student-info">
+                  <div class="student-name">周俊杰</div>
+                  <div class="student-id">20260109</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="badge badge-green">已交</span></td>
+            <td class="text-right score-cell score-mid">82</td>
+            <td><span class="badge badge-orange">待订正</span></td>
+            <td>
+              <div class="cause-tags">
+                <span class="cause-tag cause-read">审题1</span>
+                <span class="cause-tag cause-compute">计算1</span>
+              </div>
+            </td>
+            <td class="text-center correction-count">0次</td>
+            <td class="text-right">
+              <div class="action-cell">
+                <a class="link-view">查看</a>
+                <button class="btn btn-secondary btn-sm">提醒</button>
+              </div>
+            </td>
+          </tr>
+
+          <!-- 10. 吴佳怡 - 未交 -->
+          <tr>
+            <td class="text-center"><div class="checkbox"></div></td>
+            <td>
+              <div class="student-cell">
+                <span class="sev-dot sev-warn" title="预警"></span>
+                <div class="student-info">
+                  <div class="student-name">吴佳怡</div>
+                  <div class="student-id">20260110</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="badge badge-red">未交</span></td>
+            <td class="text-right score-cell score-none">—</td>
+            <td><span class="badge badge-gray">无需订正</span></td>
+            <td>
+              <div class="cause-tags">
+                <span class="text-muted" style="font-size: 12px;">—</span>
+              </div>
+            </td>
+            <td class="text-center correction-count">—</td>
+            <td class="text-right">
+              <div class="action-cell">
+                <a class="link-view">查看</a>
+                <button class="btn btn-secondary btn-sm">催交</button>
+              </div>
+            </td>
+          </tr>
+
+          <!-- 11. 徐明辉 -->
+          <tr>
+            <td class="text-center"><div class="checkbox"></div></td>
+            <td>
+              <div class="student-cell">
+                <span class="sev-dot sev-none"></span>
+                <div class="student-info">
+                  <div class="student-name">徐明辉</div>
+                  <div class="student-id">20260111</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="badge badge-green">已交</span></td>
+            <td class="text-right score-cell score-high">90</td>
+            <td><span class="badge badge-green">已订正</span></td>
+            <td>
+              <div class="cause-tags">
+                <span class="cause-tag cause-concept">概念1</span>
+              </div>
+            </td>
+            <td class="text-center correction-count has">1次</td>
+            <td class="text-right">
+              <div class="action-cell">
+                <a class="link-view">查看</a>
+                <button class="btn btn-ghost btn-sm">提醒</button>
+              </div>
+            </td>
+          </tr>
+
+          <!-- 12. 孙雨彤 - 补交 -->
+          <tr>
+            <td class="text-center"><div class="checkbox"></div></td>
+            <td>
+              <div class="student-cell">
+                <span class="sev-dot sev-watch" title="关注"></span>
+                <div class="student-info">
+                  <div class="student-name">孙雨彤</div>
+                  <div class="student-id">20260112</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="badge badge-orange">补交</span></td>
+            <td class="text-right score-cell score-mid">78</td>
+            <td><span class="badge badge-orange">待订正</span></td>
+            <td>
+              <div class="cause-tags">
+                <span class="cause-tag cause-compute">计算2</span>
+              </div>
+            </td>
+            <td class="text-center correction-count">0次</td>
+            <td class="text-right">
+              <div class="action-cell">
+                <a class="link-view">查看</a>
+                <button class="btn btn-secondary btn-sm">提醒</button>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+</div>
+
+
+    <style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: var(--hw-bg);
+    color: var(--hw-text-primary);
+    min-height: 100vh;
+  }
+
+  .app-container {
+    width: 1280px;
+    margin: 0 auto;
+    display: flex;
+    min-height: 100vh;
+  }
+
+  /* ── 侧边栏 ── */
+  .sidebar {
+    width: 220px;
+    background: var(--hw-panel);
+    border-right: 1px solid var(--hw-border);
+    flex-shrink: 0;
+    padding: 20px 12px;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+  }
+
+  .sidebar-logo {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 8px 20px;
+    border-bottom: 1px solid var(--hw-border);
+    margin-bottom: 12px;
+  }
+
+  .sidebar-logo-icon {
+    width: 28px;
+    height: 28px;
+    background: var(--hw-accent);
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    font-weight: 700;
+    color: #fff;
+  }
+
+  .sidebar-logo-text {
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  .sidebar-section-title {
+    font-size: 11px;
+    color: var(--hw-text-muted);
+    padding: 12px 12px 6px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+
+  .sidebar-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    color: var(--hw-text-muted);
+    font-size: 13px;
+    cursor: pointer;
+    transition: all 0.15s;
+    margin-bottom: 2px;
+  }
+
+  .sidebar-item:hover {
+    background: var(--hw-panel-2);
+    color: var(--hw-text-primary);
+  }
+
+  .sidebar-item.active {
+    background: rgba(76, 141, 255, 0.12);
+    color: var(--hw-accent);
+    font-weight: 500;
+  }
+
+  .sidebar-icon {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .sidebar-item .badge-count {
+    margin-left: auto;
+    background: var(--hw-level-urgent);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 10px;
+    min-width: 18px;
+    text-align: center;
+    line-height: 14px;
+  }
+
+  .sidebar-item.active .badge-count {
+    background: var(--hw-accent);
+  }
+
+  .sidebar-footer {
+    position: absolute;
+    bottom: 20px;
+    left: 12px;
+    right: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--hw-border);
+  }
+
+  .user-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px;
+    border-radius: 8px;
+  }
+
+  .user-avatar {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--hw-panel-2);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--hw-text-primary);
+  }
+
+  .user-info { flex: 1; min-width: 0; }
+  .user-name {
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .user-role {
+    font-size: 11px;
+    color: var(--hw-text-muted);
+  }
+
+  /* ── 主内容区 ── */
+  .main-content {
+    flex: 1;
+    padding: 24px;
+    min-width: 0;
+  }
+
+  /* ── 面包屑 + 标题行 ── */
+  .page-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 20px;
+  }
+
+  .breadcrumb {
+    font-size: 13px;
+    color: var(--hw-text-muted);
+    margin-bottom: 6px;
+  }
+
+  .breadcrumb .sep {
+    margin: 0 6px;
+    opacity: 0.5;
+  }
+
+  .breadcrumb .current {
+    color: var(--hw-accent);
+  }
+
+  .page-title {
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+
+  .page-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: all 0.15s;
+    white-space: nowrap;
+  }
+
+  .btn-primary {
+    background: var(--hw-accent);
+    color: #fff;
+    border-color: var(--hw-accent);
+  }
+
+  .btn-primary:hover {
+    background: #3a7aeb;
+    border-color: #3a7aeb;
+  }
+
+  .btn-secondary {
+    background: var(--hw-panel-2);
+    color: var(--hw-text-primary);
+    border-color: var(--hw-border);
+  }
+
+  .btn-secondary:hover {
+    background: #2a2f3d;
+    border-color: #3a4152;
+  }
+
+  .btn-ghost {
+    background: transparent;
+    color: var(--hw-text-muted);
+    border-color: var(--hw-border);
+  }
+
+  .btn-ghost:hover {
+    background: var(--hw-panel-2);
+    color: var(--hw-text-primary);
+  }
+
+  .btn-sm {
+    padding: 5px 10px;
+    font-size: 12px;
+    border-radius: 6px;
+  }
+
+  .btn-icon {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 8px;
+  }
+
+  /* ── 统计卡片区域 ── */
+  .stats-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    margin-bottom: 16px;
+  }
+
+  .stat-card {
+    background: var(--hw-panel);
+    border-radius: 12px;
+    padding: 20px;
+    border: 1px solid var(--hw-border);
+  }
+
+  .stat-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 14px;
+  }
+
+  .stat-card-title {
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  .stat-card-subtitle {
+    font-size: 12px;
+    color: var(--hw-text-muted);
+  }
+
+  .stat-big-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+
+  .stat-big-number {
+    font-size: 36px;
+    font-weight: 700;
+    line-height: 1.1;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+  }
+
+  .stat-big-number.success { color: var(--hw-level-ok); }
+  .stat-big-number.warning { color: var(--hw-level-warn); }
+
+  .stat-sub-number {
+    font-size: 14px;
+    color: var(--hw-text-muted);
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+  }
+
+  .progress-bar {
+    height: 8px;
+    background: var(--hw-panel-2);
+    border-radius: 9999px;
+    overflow: hidden;
+    position: relative;
+    margin-bottom: 12px;
+  }
+
+  .progress-bar .fill {
+    height: 100%;
+    border-radius: 9999px;
+    background: var(--hw-level-ok);
+  }
+
+  .progress-segmented {
+    height: 8px;
+    border-radius: 9999px;
+    overflow: hidden;
+    display: flex;
+    margin-bottom: 12px;
+    background: var(--hw-panel-2);
+  }
+
+  .progress-segmented .seg {
+    height: 100%;
+  }
+
+  .progress-segmented .seg-green { background: var(--hw-level-ok); }
+  .progress-segmented .seg-orange { background: var(--hw-level-warn); }
+  .progress-segmented .seg-red { background: var(--hw-level-urgent); }
+  .progress-segmented .seg-gray { background: rgba(154, 163, 178, 0.3); }
+
+  .stat-legend {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+
+  .legend-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--hw-text-muted);
+  }
+
+  .legend-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .legend-dot.green { background: var(--hw-level-ok); }
+  .legend-dot.red { background: var(--hw-level-urgent); }
+  .legend-dot.orange { background: var(--hw-level-warn); }
+  .legend-dot.gray { background: var(--hw-text-muted); opacity: 0.5; }
+
+  .legend-note {
+    font-size: 11px;
+    color: var(--hw-text-muted);
+    opacity: 0.7;
+    margin-left: auto;
+  }
+
+  /* ── 筛选工具栏 ── */
+  .filter-toolbar {
+    background: var(--hw-panel);
+    border-radius: 12px;
+    padding: 14px 16px;
+    border: 1px solid var(--hw-border);
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 16px;
+  }
+
+  .filter-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .filter-tab {
+    padding: 6px 12px;
+    font-size: 13px;
+    color: var(--hw-text-muted);
+    cursor: pointer;
+    border-radius: 6px;
+    position: relative;
+    transition: all 0.15s;
+  }
+
+  .filter-tab:hover {
+    color: var(--hw-text-primary);
+    background: var(--hw-panel-2);
+  }
+
+  .filter-tab.active {
+    color: var(--hw-accent);
+    font-weight: 500;
+  }
+
+  .filter-tab.active::after {
+    content: '';
+    position: absolute;
+    bottom: -14px;
+    left: 12px;
+    right: 12px;
+    height: 2px;
+    background: var(--hw-accent);
+    border-radius: 2px 2px 0 0;
+  }
+
+  .filter-tab .count {
+    margin-left: 4px;
+    opacity: 0.7;
+  }
+
+  .search-input-wrap {
+    flex: 1;
+    max-width: 240px;
+    position: relative;
+  }
+
+  .search-input {
+    width: 100%;
+    padding: 7px 12px 7px 32px;
+    background: var(--hw-panel-2);
+    border: 1px solid var(--hw-border);
+    border-radius: 8px;
+    color: var(--hw-text-primary);
+    font-size: 12px;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+
+  .search-input::placeholder {
+    color: var(--hw-text-muted);
+  }
+
+  .search-input:focus {
+    border-color: var(--hw-accent);
+  }
+
+  .search-icon {
+    position: absolute;
+    left: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--hw-text-muted);
+    font-size: 12px;
+    pointer-events: none;
+  }
+
+  .toolbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+  }
+
+  .sort-dropdown {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 10px;
+    font-size: 12px;
+    color: var(--hw-text-muted);
+    cursor: pointer;
+    border-radius: 6px;
+    transition: all 0.15s;
+  }
+
+  .sort-dropdown:hover {
+    background: var(--hw-panel-2);
+    color: var(--hw-text-primary);
+  }
+
+  /* ── 学生表格 ── */
+  .table-container {
+    background: var(--hw-panel);
+    border-radius: 12px;
+    border: 1px solid var(--hw-border);
+    overflow: hidden;
+  }
+
+  .dt-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 13px;
+  }
+
+  .dt-table th {
+    text-align: left;
+    font-weight: 500;
+    font-size: 12px;
+    color: var(--hw-text-muted);
+    padding: 12px;
+    background: var(--hw-panel-2);
+    border-bottom: 1px solid var(--hw-border);
+    white-space: nowrap;
+  }
+
+  .dt-table td {
+    padding: 12px;
+    border-bottom: 1px solid var(--hw-border);
+    vertical-align: middle;
+  }
+
+  .dt-table tbody tr {
+    transition: background 0.15s;
+  }
+
+  .dt-table tbody tr:hover {
+    background: rgba(76, 141, 255, 0.04);
+  }
+
+  .dt-table tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  .col-checkbox { width: 40px; text-align: center; }
+  .col-student { width: 200px; }
+  .col-submit-status { width: 100px; }
+  .col-score { width: 80px; text-align: right; }
+  .col-correction-status { width: 100px; }
+  .col-cause { width: 160px; }
+  .col-correction-count { width: 100px; text-align: center; }
+  .col-action { width: 120px; text-align: right; }
+
+  .dt-table th.text-right,
+  .dt-table td.text-right { text-align: right; }
+  .dt-table th.text-center,
+  .dt-table td.text-center { text-align: center; }
+
+  /* 学生单元格 */
+  .student-cell {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .student-info { min-width: 0; }
+  .student-name {
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .student-id {
+    font-size: 11px;
+    color: var(--hw-text-muted);
+    margin-top: 1px;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+  }
+
+  .sev-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .sev-urgent { background: var(--hw-level-urgent); box-shadow: 0 0 6px rgba(255,92,92,0.5); }
+  .sev-warn { background: var(--hw-level-warn); }
+  .sev-watch { background: var(--hw-level-watch); }
+  .sev-none { background: transparent; }
+
+  /* 错因标签 */
+  .cause-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .cause-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 500;
+    line-height: 16px;
+    white-space: nowrap;
+  }
+
+  .cause-concept { background: rgba(199, 125, 255, 0.15); color: #c77dff; }
+  .cause-compute { background: rgba(76, 141, 255, 0.15); color: var(--hw-accent); }
+  .cause-read { background: rgba(244, 162, 97, 0.15); color: #f4a261; }
+  .cause-careless { background: rgba(154, 163, 178, 0.15); color: var(--hw-text-muted); }
+
+  /* 分数列 */
+  .score-cell {
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+  }
+
+  .score-high { color: var(--hw-level-ok); }
+  .score-mid { color: var(--hw-level-warn); }
+  .score-low { color: var(--hw-level-urgent); }
+  .score-none { color: var(--hw-text-muted); }
+
+  /* 订正次数 */
+  .correction-count {
+    font-size: 12px;
+    color: var(--hw-text-muted);
+  }
+
+  .correction-count.has {
+    color: var(--hw-text-primary);
+  }
+
+  /* 操作列 */
+  .action-cell {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .link-view {
+    font-size: 12px;
+    color: var(--hw-accent);
+    cursor: pointer;
+    text-decoration: none;
+  }
+
+  .link-view:hover {
+    text-decoration: underline;
+  }
+
+  /* 复选框 */
+  .checkbox {
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border: 1.5px solid var(--hw-border);
+    background: transparent;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.15s;
+    flex-shrink: 0;
+  }
+
+  .checkbox:hover {
+    border-color: var(--hw-accent);
+  }
+
+  .checkbox.checked {
+    background: var(--hw-accent);
+    border-color: var(--hw-accent);
+  }
+
+  .checkbox.checked::after {
+    content: '';
+    width: 4px;
+    height: 8px;
+    border: solid #fff;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg) translate(-1px, -1px);
+  }
+
+  /* 徽章 */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 16px;
+    white-space: nowrap;
+  }
+
+  .badge-green { background: rgba(140, 233, 154, 0.15); color: var(--hw-level-ok); }
+  .badge-orange { background: rgba(255, 209, 102, 0.15); color: var(--hw-level-warn); }
+  .badge-red { background: rgba(255, 92, 92, 0.15); color: var(--hw-level-urgent); }
+  .badge-gray { background: rgba(154, 163, 178, 0.15); color: var(--hw-text-muted); }
+  .badge-blue { background: rgba(76, 141, 255, 0.15); color: var(--hw-accent); }
+</style>
+</body>
+</html>

@@ -31,6 +31,8 @@ async-trait = "0.1"
 bcrypt = "0.15"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 flate2 = "1" # gzip 压缩过期日志（log -> log.gz）
+# 溯源 id（TraceId）已拆出到零 sqlx/零 libp2p 的轻量 crate；hub-core 仅 re-export。
+hub-p2p-types = { workspace = true }
 # JWT（HS256 签发/验证）。**optional**：移动端（ohos/android-uniffi）用
 # `default-features = false` 编译 hub-core，不拉 jsonwebtoken → 不拉 ring（C/asm 密码库），
 # 因为移动端交叉编译 ring 极痛且 JWT 鉴权只在桌面/P2P 服务端路径用到。

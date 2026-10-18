@@ -6,12 +6,15 @@ interface Segment_Params {
     color?: string;
 }
 interface AssignmentCard_Params {
+    pathStack?: NavPathStack;
     data?: AssignmentSummary;
 }
 interface AlertCard_Params {
+    pathStack?: NavPathStack;
     item?: AlertItem;
 }
 interface StudentCard_Params {
+    pathStack?: NavPathStack;
     studentId?: number;
     name?: string;
     studentNumber?: string;
@@ -22,14 +25,14 @@ import { Skeleton, Space, Radius, TypeScale, Weight, Level, levelColor, correcti
 import { emptyAlertItem, emptyAssignmentSummary } from "@bundle:com.drafftink.homework/entry/ets/common/Models";
 import type { AlertItem, AssignmentSummary, Severity } from "@bundle:com.drafftink.homework/entry/ets/common/Models";
 import { Tag, ProgressRow, SeverityBadge } from "@bundle:com.drafftink.homework/entry/ets/components/Chips";
-import router from "@ohos:router";
-import { ROUTE_STUDENT_DETAIL } from "@bundle:com.drafftink.homework/entry/ets/components/Chrome";
+import { pushStudentDetail, pushAssignmentDetail } from "@bundle:com.drafftink.homework/entry/ets/common/Nav";
 export class StudentCard extends ViewPU {
     constructor(parent, params, __localStorage, elmtId = -1, paramsLambda = undefined, extraInfo) {
         super(parent, __localStorage, elmtId, extraInfo);
         if (typeof paramsLambda === "function") {
             this.paramsGenerator_ = paramsLambda;
         }
+        this.__pathStack = this.initializeConsume('pathStack', "pathStack");
         this.__studentId = new SynchedPropertySimpleOneWayPU(params.studentId, this, "studentId");
         this.__name = new SynchedPropertySimpleOneWayPU(params.name, this, "name");
         this.__studentNumber = new SynchedPropertySimpleOneWayPU(params.studentNumber, this, "studentNumber");
@@ -63,6 +66,7 @@ export class StudentCard extends ViewPU {
         this.__severity.reset(params.severity);
     }
     purgeVariableDependenciesOnElmtId(rmElmtId) {
+        this.__pathStack.purgeDependencyOnElmtId(rmElmtId);
         this.__studentId.purgeDependencyOnElmtId(rmElmtId);
         this.__name.purgeDependencyOnElmtId(rmElmtId);
         this.__studentNumber.purgeDependencyOnElmtId(rmElmtId);
@@ -70,6 +74,7 @@ export class StudentCard extends ViewPU {
         this.__severity.purgeDependencyOnElmtId(rmElmtId);
     }
     aboutToBeDeleted() {
+        this.__pathStack.aboutToBeDeleted();
         this.__studentId.aboutToBeDeleted();
         this.__name.aboutToBeDeleted();
         this.__studentNumber.aboutToBeDeleted();
@@ -77,6 +82,13 @@ export class StudentCard extends ViewPU {
         this.__severity.aboutToBeDeleted();
         SubscriberManager.Get().delete(this.id__());
         this.aboutToBeDeletedInternal();
+    }
+    private __pathStack: ObservedPropertyAbstractPU<NavPathStack>;
+    get pathStack() {
+        return this.__pathStack.get();
+    }
+    set pathStack(newValue: NavPathStack) {
+        this.__pathStack.set(newValue);
     }
     private __studentId: SynchedPropertySimpleOneWayPU<number>;
     get studentId() {
@@ -121,10 +133,7 @@ export class StudentCard extends ViewPU {
             Row.backgroundColor(Skeleton.PANEL);
             Row.borderRadius(Radius.LG);
             Row.onClick(() => {
-                router.pushUrl({
-                    url: ROUTE_STUDENT_DETAIL,
-                    params: { classId: 1, studentId: this.studentId }
-                });
+                pushStudentDetail(this.pathStack, this.studentId);
             });
         }, Row);
         this.observeComponentCreation2((elmtId, isInitialRender) => {
@@ -178,6 +187,7 @@ export class StudentCard extends ViewPU {
         this.updateDirtyElements();
     }
     public __resetStateVarsOnReuse__Internal(params: Object): void {
+        this.__reInitializeConsume__Internal('pathStack', "pathStack");
     }
 }
 export class AlertCard extends ViewPU {
@@ -186,6 +196,7 @@ export class AlertCard extends ViewPU {
         if (typeof paramsLambda === "function") {
             this.paramsGenerator_ = paramsLambda;
         }
+        this.__pathStack = this.initializeConsume('pathStack', "pathStack");
         this.__item = new SynchedPropertyObjectOneWayPU(params.item, this, "item");
         this.setInitiallyProvidedValue(params);
         this.finalizeConstruction();
@@ -199,12 +210,21 @@ export class AlertCard extends ViewPU {
         this.__item.reset(params.item);
     }
     purgeVariableDependenciesOnElmtId(rmElmtId) {
+        this.__pathStack.purgeDependencyOnElmtId(rmElmtId);
         this.__item.purgeDependencyOnElmtId(rmElmtId);
     }
     aboutToBeDeleted() {
+        this.__pathStack.aboutToBeDeleted();
         this.__item.aboutToBeDeleted();
         SubscriberManager.Get().delete(this.id__());
         this.aboutToBeDeletedInternal();
+    }
+    private __pathStack: ObservedPropertyAbstractPU<NavPathStack>;
+    get pathStack() {
+        return this.__pathStack.get();
+    }
+    set pathStack(newValue: NavPathStack) {
+        this.__pathStack.set(newValue);
     }
     private __item: SynchedPropertySimpleOneWayPU<AlertItem>;
     get item() {
@@ -222,10 +242,7 @@ export class AlertCard extends ViewPU {
             Column.backgroundColor(Skeleton.PANEL);
             Column.borderRadius(Radius.LG);
             Column.onClick(() => {
-                router.pushUrl({
-                    url: ROUTE_STUDENT_DETAIL,
-                    params: { classId: 1, studentId: this.item.studentId }
-                });
+                pushStudentDetail(this.pathStack, this.item.studentId);
             });
         }, Column);
         this.observeComponentCreation2((elmtId, isInitialRender) => {
@@ -251,7 +268,7 @@ export class AlertCard extends ViewPU {
         {
             this.observeComponentCreation2((elmtId, isInitialRender) => {
                 if (isInitialRender) {
-                    let componentCall = new SeverityBadge(this, { severity: this.item.severity }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Cards.ets", line: 85, col: 9 });
+                    let componentCall = new SeverityBadge(this, { severity: this.item.severity }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Cards.ets", line: 84, col: 9 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -302,7 +319,7 @@ export class AlertCard extends ViewPU {
         {
             this.observeComponentCreation2((elmtId, isInitialRender) => {
                 if (isInitialRender) {
-                    let componentCall = new Tag(this, { text: this.item.subject }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Cards.ets", line: 104, col: 9 });
+                    let componentCall = new Tag(this, { text: this.item.subject }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Cards.ets", line: 103, col: 9 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -343,6 +360,7 @@ export class AlertCard extends ViewPU {
         this.updateDirtyElements();
     }
     public __resetStateVarsOnReuse__Internal(params: Object): void {
+        this.__reInitializeConsume__Internal('pathStack', "pathStack");
     }
 }
 function levelDotOf(sev: Severity): string {
@@ -360,6 +378,7 @@ export class AssignmentCard extends ViewPU {
         if (typeof paramsLambda === "function") {
             this.paramsGenerator_ = paramsLambda;
         }
+        this.__pathStack = this.initializeConsume('pathStack', "pathStack");
         this.__data = new SynchedPropertyObjectOneWayPU(params.data, this, "data");
         this.setInitiallyProvidedValue(params);
         this.finalizeConstruction();
@@ -373,12 +392,21 @@ export class AssignmentCard extends ViewPU {
         this.__data.reset(params.data);
     }
     purgeVariableDependenciesOnElmtId(rmElmtId) {
+        this.__pathStack.purgeDependencyOnElmtId(rmElmtId);
         this.__data.purgeDependencyOnElmtId(rmElmtId);
     }
     aboutToBeDeleted() {
+        this.__pathStack.aboutToBeDeleted();
         this.__data.aboutToBeDeleted();
         SubscriberManager.Get().delete(this.id__());
         this.aboutToBeDeletedInternal();
+    }
+    private __pathStack: ObservedPropertyAbstractPU<NavPathStack>;
+    get pathStack() {
+        return this.__pathStack.get();
+    }
+    set pathStack(newValue: NavPathStack) {
+        this.__pathStack.set(newValue);
     }
     private __data: SynchedPropertySimpleOneWayPU<AssignmentSummary>;
     get data() {
@@ -396,10 +424,7 @@ export class AssignmentCard extends ViewPU {
             Column.backgroundColor(Skeleton.PANEL);
             Column.borderRadius(Radius.LG);
             Column.onClick(() => {
-                router.pushUrl({
-                    url: 'pages/AssignmentDetail',
-                    params: { classId: 1, assignmentId: this.data.id }
-                });
+                pushAssignmentDetail(this.pathStack, this.data.id);
             });
         }, Column);
         this.observeComponentCreation2((elmtId, isInitialRender) => {
@@ -421,7 +446,7 @@ export class AssignmentCard extends ViewPU {
         {
             this.observeComponentCreation2((elmtId, isInitialRender) => {
                 if (isInitialRender) {
-                    let componentCall = new Tag(this, { text: this.data.subject, color: Skeleton.ACCENT }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Cards.ets", line: 156, col: 9 });
+                    let componentCall = new Tag(this, { text: this.data.subject, color: Skeleton.ACCENT }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Cards.ets", line: 153, col: 9 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -476,7 +501,7 @@ export class AssignmentCard extends ViewPU {
                         done: this.data.submitted,
                         total: this.data.totalStudents,
                         color: this.data.missing > 0 ? Level.OK : Level.OK
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Cards.ets", line: 175, col: 7 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Cards.ets", line: 172, col: 7 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -525,7 +550,7 @@ export class AssignmentCard extends ViewPU {
         {
             this.observeComponentCreation2((elmtId, isInitialRender) => {
                 if (isInitialRender) {
-                    let componentCall = new Segment(this, { count: this.data.correctionDone, color: correctionColor('已订正') }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Cards.ets", line: 189, col: 11 });
+                    let componentCall = new Segment(this, { count: this.data.correctionDone, color: correctionColor('已订正') }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Cards.ets", line: 186, col: 11 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -545,7 +570,7 @@ export class AssignmentCard extends ViewPU {
         {
             this.observeComponentCreation2((elmtId, isInitialRender) => {
                 if (isInitialRender) {
-                    let componentCall = new Segment(this, { count: this.data.correctionPending, color: correctionColor('待订正') }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Cards.ets", line: 190, col: 11 });
+                    let componentCall = new Segment(this, { count: this.data.correctionPending, color: correctionColor('待订正') }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Cards.ets", line: 187, col: 11 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -565,7 +590,7 @@ export class AssignmentCard extends ViewPU {
         {
             this.observeComponentCreation2((elmtId, isInitialRender) => {
                 if (isInitialRender) {
-                    let componentCall = new Segment(this, { count: this.data.correctionRe, color: correctionColor('二次订正') }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Cards.ets", line: 191, col: 11 });
+                    let componentCall = new Segment(this, { count: this.data.correctionRe, color: correctionColor('二次订正') }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/components/Cards.ets", line: 188, col: 11 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -657,6 +682,7 @@ export class AssignmentCard extends ViewPU {
         this.updateDirtyElements();
     }
     public __resetStateVarsOnReuse__Internal(params: Object): void {
+        this.__reInitializeConsume__Internal('pathStack', "pathStack");
     }
 }
 class Segment extends ViewPU {

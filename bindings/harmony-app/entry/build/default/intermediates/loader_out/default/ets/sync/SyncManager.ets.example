@@ -1,0 +1,66 @@
+/**
+ * 同步集成模板（鸿蒙 ArkTS）—— 规格 §9.3
+ *
+ * ⚠️ 这是**模板**，文件后缀 `.example` 不会被 DevEco 编译。
+ *    真正接线时：去掉 `.example` → 在 `bindings/harmony-napi/src/` 加 `#[napi]` 的
+ *    `startSync` / `stopSync` 与回调桥接（`ThreadsafeFunction` 把状态推到 ArkTS），
+ *    再在本文件引用生成的 `HomeworkCore`。
+ *
+ * 设计要点（与 Rust `homework_sync::ffi::SyncManager` 对齐）：
+ *  - 同步跑在 Rust 后台 tokio 任务（由 napi 调用 spawns 到鸿蒙端单例 runtime），
+ *    不阻塞 UI 线程；UI 只订阅 6 个语义状态。
+ *  - 回调经 `ThreadsafeFunction` 回 ArkTS，可在回调里直接更新 `@State`
+ *    （napi 的 ThreadsafeFunction 已保证线程安全；UI 刷新由 ArkTS 运行时调度）。
+ */
+
+import { HomeworkCore } from 'libhomework_harmony_napi.so';
+
+/**
+ * 同步状态（与 Rust `SyncStatus` 一一对应，按字符串解析，不耦合 Rust 枚举变体名）。
+ */
+export enum SyncStatus {
+  IDLE = 'Idle',
+  CONNECTING = 'Connecting',
+  CONNECTED = 'Connected',
+  SYNCING = 'Syncing',
+  RECONNECTING = 'Reconnecting',
+  ERROR = 'Error'
+}
+
+/**
+ * 同步管理器（ViewModel / 页面层持有）。
+ *
+ * `core` 是 napi 导出的 `HomeworkCore`（内部持有 `Arc<SyncManager<TcpTransport>>`）。
+ */
+export class SyncManager {
+  private core: HomeworkCore;
+  private running: boolean = false;
+
+  constructor(core: HomeworkCore) {
+    this.core = core;
+  }
+
+  /**
+   * 启动同步。
+   * @param addr 服务器地址，如 "192.168.1.5:49152"
+   * @param onStatus UI 回调：(状态, 错误原因?)。回调经 ThreadsafeFunction 触发，
+   *                 可直接更新 @State，无需手动切线程。
+   */
+  async start(addr: string, onStatus: (status: SyncStatus, reason?: string) => void): Promise<void> {
+    this.running = true;
+    // 错误原因只在 Error 态携带：Rust 把 SyncStatus::Error(reason) 拆成 (status, reason?)
+    this.core.startSync(addr, (status: string, reason?: string) => {
+      const s = (SyncStatus as any)[status] ?? SyncStatus.ERROR;
+      onStatus(s, reason);
+    });
+  }
+
+  /** 停止同步（App 进后台必须调，规格 §9.4：不保活长连接，靠 outbox 重放）。 */
+  stop(): void {
+    if (!this.running) {
+      return;
+    }
+    this.running = false;
+    this.core.stopSync(); // → SyncManager::stop（abort 后台任务 + emit Idle）
+  }
+}

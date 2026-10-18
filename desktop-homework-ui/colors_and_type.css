@@ -1,0 +1,253 @@
+/* ============================================================
+ * 作业统计桌面端 - 品牌样式（沿用现有暗色设计系统）
+ * ============================================================ */
+
+:root {
+  /* ── 骨架色 ── */
+  --hw-bg: #14161a;
+  --hw-panel: #1c1f26;
+  --hw-panel-2: #232733;
+  --hw-border: #2c3140;
+  --hw-text-primary: #e6e8ee;
+  --hw-text-muted: #9aa3b2;
+  --hw-accent: #4c8dff;
+
+  /* ── 预警语义色 ── */
+  --hw-level-urgent: #ff5c5c;
+  --hw-level-warn: #ffd166;
+  --hw-level-watch: #b8a13c;
+  --hw-level-ok: #8ce99a;
+
+  /* ── 错因语义色 ── */
+  --hw-cause-concept: #c77dff;
+  --hw-cause-compute: #4c8dff;
+  --hw-cause-read: #f4a261;
+  --hw-cause-careless: #9aa3b2;
+
+  /* ── 提交状态色 ── */
+  --hw-status-submitted: #8ce99a;
+  --hw-status-missing: #ff5c5c;
+  --hw-status-late: #ffd166;
+  --hw-status-exempt: #9aa3b2;
+
+  /* ── 订正状态色 ── */
+  --hw-correction-done: #8ce99a;
+  --hw-correction-pending: #ffd166;
+  --hw-correction-re: #ff5c5c;
+  --hw-correction-none: #9aa3b2;
+
+  /* ── 圆角 ── */
+  --hw-radius-sm: 4px;
+  --hw-radius-md: 8px;
+  --hw-radius-lg: 12px;
+  --hw-radius-xl: 14px;
+  --hw-radius-full: 9999px;
+
+  /* ── 间距 ── */
+  --hw-space-1: 4px;
+  --hw-space-2: 8px;
+  --hw-space-3: 12px;
+  --hw-space-4: 16px;
+  --hw-space-5: 20px;
+  --hw-space-6: 24px;
+  --hw-space-8: 32px;
+}
+
+/* ── 语义别名 ── */
+:root {
+  --color-background: var(--hw-bg);
+  --color-foreground: var(--hw-text-primary);
+  --color-card: var(--hw-panel);
+  --color-card-foreground: var(--hw-text-primary);
+  --color-popover: var(--hw-panel);
+  --color-popover-foreground: var(--hw-text-primary);
+  --color-primary: var(--hw-accent);
+  --color-primary-foreground: #ffffff;
+  --color-muted: var(--hw-panel-2);
+  --color-muted-foreground: var(--hw-text-muted);
+  --color-border: var(--hw-border);
+  --color-input: var(--hw-border);
+  --color-ring: var(--hw-accent);
+  --color-success: var(--hw-level-ok);
+  --color-warning: var(--hw-level-warn);
+  --color-error: var(--hw-level-urgent);
+  --color-info: var(--hw-accent);
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-full: 9999px;
+}
+
+:root {
+  --font-sans: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", monospace;
+}
+
+html {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--hw-text-primary);
+  background: var(--hw-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ── 字号层级（桌面端） ── */
+.text-display-lg { font-size: 32px; line-height: 40px; font-weight: 700; letter-spacing: -0.02em; }
+.text-display-md { font-size: 24px; line-height: 32px; font-weight: 600; }
+.text-title-lg { font-size: 18px; line-height: 26px; font-weight: 600; }
+.text-title-md { font-size: 15px; line-height: 22px; font-weight: 500; }
+.text-title-sm { font-size: 13px; line-height: 18px; font-weight: 500; }
+.text-body-lg { font-size: 14px; line-height: 20px; font-weight: 400; }
+.text-body-md { font-size: 13px; line-height: 18px; font-weight: 400; }
+.text-body-sm { font-size: 12px; line-height: 16px; font-weight: 400; }
+.text-label-lg { font-size: 13px; line-height: 18px; font-weight: 500; }
+.text-label-md { font-size: 12px; line-height: 16px; font-weight: 500; }
+.text-label-sm { font-size: 11px; line-height: 14px; font-weight: 500; }
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+.text-primary { color: var(--hw-text-primary); }
+.text-muted { color: var(--hw-text-muted); }
+.text-accent { color: var(--hw-accent); }
+.text-success { color: var(--hw-level-ok); }
+.text-warning { color: var(--hw-level-warn); }
+.text-error { color: var(--hw-level-urgent); }
+
+.bg-bg { background-color: var(--hw-bg); }
+.bg-panel { background-color: var(--hw-panel); }
+.bg-panel-2 { background-color: var(--hw-panel-2); }
+.bg-border { background-color: var(--hw-border); }
+
+.border-border { border-color: var(--hw-border); }
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--hw-border); border-radius: 9999px; }
+::-webkit-scrollbar-thumb:hover { background: #3a4152; }
+
+/* ── 侧边栏（桌面端特有） ── */
+.sidebar {
+  width: 220px;
+  background: var(--hw-panel);
+  border-right: 1px solid var(--hw-border);
+  flex-shrink: 0;
+}
+.sidebar-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  border-radius: 8px;
+  color: var(--hw-text-muted);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.sidebar-item:hover { background: var(--hw-panel-2); color: var(--hw-text-primary); }
+.sidebar-item.active {
+  background: rgba(76, 141, 255, 0.12);
+  color: var(--hw-accent);
+  font-weight: 500;
+}
+.sidebar-icon { width: 18px; height: 18px; flex-shrink: 0; }
+
+/* ── 桌面端表格样式 ── */
+.dt-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+}
+.dt-table th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 12px;
+  color: var(--hw-text-muted);
+  padding: 10px 12px;
+  background: var(--hw-panel-2);
+  border-bottom: 1px solid var(--hw-border);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.dt-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--hw-border);
+  vertical-align: middle;
+}
+.dt-table tbody tr:hover {
+  background: rgba(76, 141, 255, 0.04);
+}
+.dt-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* ── 进度条（桌面端更细） ── */
+.progress-bar {
+  height: 6px;
+  background: var(--hw-panel-2);
+  border-radius: 9999px;
+  overflow: hidden;
+  position: relative;
+}
+.progress-bar .fill {
+  height: 100%;
+  border-radius: 9999px;
+  transition: width 0.3s;
+}
+.progress-segmented {
+  height: 6px;
+  border-radius: 9999px;
+  overflow: hidden;
+  display: flex;
+}
+.progress-segmented .seg {
+  height: 100%;
+}
+.progress-segmented .seg-green { background: var(--hw-level-ok); }
+.progress-segmented .seg-orange { background: var(--hw-level-warn); }
+.progress-segmented .seg-red { background: var(--hw-level-urgent); }
+.progress-segmented .seg-gray { background: var(--hw-text-muted); opacity: 0.3; }
+
+/* ── 状态徽章（桌面端更小） ── */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.badge-green { background: rgba(140, 233, 154, 0.15); color: var(--hw-level-ok); }
+.badge-orange { background: rgba(255, 209, 102, 0.15); color: var(--hw-level-warn); }
+.badge-red { background: rgba(255, 92, 92, 0.15); color: var(--hw-level-urgent); }
+.badge-gray { background: rgba(154, 163, 178, 0.15); color: var(--hw-text-muted); }
+.badge-blue { background: rgba(76, 141, 255, 0.15); color: var(--hw-accent); }
+
+/* ── 严重度圆点 ── */
+.sev-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.sev-urgent { background: var(--hw-level-urgent); box-shadow: 0 0 6px rgba(255,92,92,0.5); }
+.sev-warn { background: var(--hw-level-warn); }
+.sev-watch { background: var(--hw-level-watch); }
+.sev-ok { background: var(--hw-level-ok); }
+
+/* ── 左侧色条 ── */
+.accent-bar {
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  flex-shrink: 0;
+}

@@ -16,37 +16,10 @@
 //! 2. **tokio task-local**（辅助）：`CURRENT_TRACE` 在异步任务内传递，配合
 //!    `current_trace_id()` 供审计日志等同步调用点取用。
 
-use std::fmt;
-
-use uuid::Uuid;
-
-/// 一条溯源链的唯一标识。本质是 UUID v4 的薄封装。
-#[derive(Clone, PartialEq, Eq, Hash, Default)]
-pub struct TraceId(String);
-
-impl TraceId {
-    /// 生成一个新的随机 `trace_id`。
-    pub fn new() -> Self {
-        TraceId(Uuid::new_v4().to_string())
-    }
-
-    /// 原始字符串引用。
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for TraceId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl fmt::Debug for TraceId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("TraceId").field(&self.0).finish()
-    }
-}
+/// `TraceId` 的物理定义已迁至 [`hub_p2p_types`]（零 sqlx / 零 libp2p 的轻量 crate），
+/// 这里只做 re-export，以保持 `hub_core::TraceId` / `hub_core::trace::TraceId`
+/// 旧路径不破。新代码请直接用 `hub_p2p_types::TraceId`。
+pub use hub_p2p_types::TraceId;
 
 // 当前异步任务的溯源 id。用 `CURRENT_TRACE.scope(id, fut)` 包裹一段代码即可在此作用域内生效；
 // 未被显式包裹时 `current_trace_id()` 返回 `"unknown"`（不会 panic）。
@@ -69,7 +42,7 @@ pub fn current_trace_id() -> String {
 /// - 传入 `None`/空串（该事件是本地新产生的源头）→ 新建一个 `trace_id`。
 pub fn trace_from_event(payload_trace: Option<&str>) -> TraceId {
     match payload_trace {
-        Some(t) if !t.trim().is_empty() => TraceId(t.trim().to_string()),
+        Some(t) if !t.trim().is_empty() => TraceId::from_string(t.trim().to_string()),
         _ => TraceId::new(),
     }
 }

@@ -168,6 +168,13 @@ pub async fn boot_with(
 
     // ⑥ 同步运行时：签名 + 广播 + 幂等投影 + 离线包留档（data_dir 下的 outbox）。
     let subject = p2p_subject();
+    // 本机 owner 教师（单教师桌面）：用于 seq 事件日志归属，读取语义不受影响。
+    let teacher_id: i32 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_optional(&pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(1);
     let sync = P2pSync::new(
         pool.clone(),
         Arc::clone(&node),
@@ -175,6 +182,7 @@ pub async fn boot_with(
         data_dir.clone(),
         display_name.clone(),
         subject.clone(),
+        teacher_id,
     );
 
     // ⑦ 引擎（与门面同源：同一份 hw.db + 同一份 warning_model）——不给学科，

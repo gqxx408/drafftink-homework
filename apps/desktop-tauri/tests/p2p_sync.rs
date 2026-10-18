@@ -99,6 +99,7 @@ async fn spawn_peer(tag: &str, class_uid: &str, numbers: &[&str]) -> Peer {
         data_dir,
         "测试老师".to_string(),
         "Math".to_string(),
+        1,
     );
 
     let _ = class_id;

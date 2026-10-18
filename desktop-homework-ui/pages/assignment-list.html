@@ -1,0 +1,1577 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>作业列表 - 作业统计</title>
+    <style id="theme-vars">
+/* ============================================================
+ * 作业统计桌面端 - 品牌样式（沿用现有暗色设计系统）
+ * ============================================================ */
+
+:root {
+  /* ── 骨架色 ── */
+  --hw-bg: #14161a;
+  --hw-panel: #1c1f26;
+  --hw-panel-2: #232733;
+  --hw-border: #2c3140;
+  --hw-text-primary: #e6e8ee;
+  --hw-text-muted: #9aa3b2;
+  --hw-accent: #4c8dff;
+
+  /* ── 预警语义色 ── */
+  --hw-level-urgent: #ff5c5c;
+  --hw-level-warn: #ffd166;
+  --hw-level-watch: #b8a13c;
+  --hw-level-ok: #8ce99a;
+
+  /* ── 错因语义色 ── */
+  --hw-cause-concept: #c77dff;
+  --hw-cause-compute: #4c8dff;
+  --hw-cause-read: #f4a261;
+  --hw-cause-careless: #9aa3b2;
+
+  /* ── 提交状态色 ── */
+  --hw-status-submitted: #8ce99a;
+  --hw-status-missing: #ff5c5c;
+  --hw-status-late: #ffd166;
+  --hw-status-exempt: #9aa3b2;
+
+  /* ── 订正状态色 ── */
+  --hw-correction-done: #8ce99a;
+  --hw-correction-pending: #ffd166;
+  --hw-correction-re: #ff5c5c;
+  --hw-correction-none: #9aa3b2;
+
+  /* ── 圆角 ── */
+  --hw-radius-sm: 4px;
+  --hw-radius-md: 8px;
+  --hw-radius-lg: 12px;
+  --hw-radius-xl: 14px;
+  --hw-radius-full: 9999px;
+
+  /* ── 间距 ── */
+  --hw-space-1: 4px;
+  --hw-space-2: 8px;
+  --hw-space-3: 12px;
+  --hw-space-4: 16px;
+  --hw-space-5: 20px;
+  --hw-space-6: 24px;
+  --hw-space-8: 32px;
+}
+
+/* ── 语义别名 ── */
+:root {
+  --color-background: var(--hw-bg);
+  --color-foreground: var(--hw-text-primary);
+  --color-card: var(--hw-panel);
+  --color-card-foreground: var(--hw-text-primary);
+  --color-popover: var(--hw-panel);
+  --color-popover-foreground: var(--hw-text-primary);
+  --color-primary: var(--hw-accent);
+  --color-primary-foreground: #ffffff;
+  --color-muted: var(--hw-panel-2);
+  --color-muted-foreground: var(--hw-text-muted);
+  --color-border: var(--hw-border);
+  --color-input: var(--hw-border);
+  --color-ring: var(--hw-accent);
+  --color-success: var(--hw-level-ok);
+  --color-warning: var(--hw-level-warn);
+  --color-error: var(--hw-level-urgent);
+  --color-info: var(--hw-accent);
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-full: 9999px;
+}
+
+:root {
+  --font-sans: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", monospace;
+}
+
+html {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--hw-text-primary);
+  background: var(--hw-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ── 字号层级（桌面端） ── */
+.text-display-lg { font-size: 32px; line-height: 40px; font-weight: 700; letter-spacing: -0.02em; }
+.text-display-md { font-size: 24px; line-height: 32px; font-weight: 600; }
+.text-title-lg { font-size: 18px; line-height: 26px; font-weight: 600; }
+.text-title-md { font-size: 15px; line-height: 22px; font-weight: 500; }
+.text-title-sm { font-size: 13px; line-height: 18px; font-weight: 500; }
+.text-body-lg { font-size: 14px; line-height: 20px; font-weight: 400; }
+.text-body-md { font-size: 13px; line-height: 18px; font-weight: 400; }
+.text-body-sm { font-size: 12px; line-height: 16px; font-weight: 400; }
+.text-label-lg { font-size: 13px; line-height: 18px; font-weight: 500; }
+.text-label-md { font-size: 12px; line-height: 16px; font-weight: 500; }
+.text-label-sm { font-size: 11px; line-height: 14px; font-weight: 500; }
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+.text-primary { color: var(--hw-text-primary); }
+.text-muted { color: var(--hw-text-muted); }
+.text-accent { color: var(--hw-accent); }
+.text-success { color: var(--hw-level-ok); }
+.text-warning { color: var(--hw-level-warn); }
+.text-error { color: var(--hw-level-urgent); }
+
+.bg-bg { background-color: var(--hw-bg); }
+.bg-panel { background-color: var(--hw-panel); }
+.bg-panel-2 { background-color: var(--hw-panel-2); }
+.bg-border { background-color: var(--hw-border); }
+
+.border-border { border-color: var(--hw-border); }
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--hw-border); border-radius: 9999px; }
+::-webkit-scrollbar-thumb:hover { background: #3a4152; }
+
+/* ── 侧边栏（桌面端特有） ── */
+.sidebar {
+  width: 220px;
+  background: var(--hw-panel);
+  border-right: 1px solid var(--hw-border);
+  flex-shrink: 0;
+}
+.sidebar-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  border-radius: 8px;
+  color: var(--hw-text-muted);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.sidebar-item:hover { background: var(--hw-panel-2); color: var(--hw-text-primary); }
+.sidebar-item.active {
+  background: rgba(76, 141, 255, 0.12);
+  color: var(--hw-accent);
+  font-weight: 500;
+}
+.sidebar-icon { width: 18px; height: 18px; flex-shrink: 0; }
+
+/* ── 桌面端表格样式 ── */
+.dt-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+}
+.dt-table th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 12px;
+  color: var(--hw-text-muted);
+  padding: 10px 12px;
+  background: var(--hw-panel-2);
+  border-bottom: 1px solid var(--hw-border);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.dt-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--hw-border);
+  vertical-align: middle;
+}
+.dt-table tbody tr:hover {
+  background: rgba(76, 141, 255, 0.04);
+}
+.dt-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* ── 进度条（桌面端更细） ── */
+.progress-bar {
+  height: 6px;
+  background: var(--hw-panel-2);
+  border-radius: 9999px;
+  overflow: hidden;
+  position: relative;
+}
+.progress-bar .fill {
+  height: 100%;
+  border-radius: 9999px;
+  transition: width 0.3s;
+}
+.progress-segmented {
+  height: 6px;
+  border-radius: 9999px;
+  overflow: hidden;
+  display: flex;
+}
+.progress-segmented .seg {
+  height: 100%;
+}
+.progress-segmented .seg-green { background: var(--hw-level-ok); }
+.progress-segmented .seg-orange { background: var(--hw-level-warn); }
+.progress-segmented .seg-red { background: var(--hw-level-urgent); }
+.progress-segmented .seg-gray { background: var(--hw-text-muted); opacity: 0.3; }
+
+/* ── 状态徽章（桌面端更小） ── */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.badge-green { background: rgba(140, 233, 154, 0.15); color: var(--hw-level-ok); }
+.badge-orange { background: rgba(255, 209, 102, 0.15); color: var(--hw-level-warn); }
+.badge-red { background: rgba(255, 92, 92, 0.15); color: var(--hw-level-urgent); }
+.badge-gray { background: rgba(154, 163, 178, 0.15); color: var(--hw-text-muted); }
+.badge-blue { background: rgba(76, 141, 255, 0.15); color: var(--hw-accent); }
+
+/* ── 严重度圆点 ── */
+.sev-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.sev-urgent { background: var(--hw-level-urgent); box-shadow: 0 0 6px rgba(255,92,92,0.5); }
+.sev-warn { background: var(--hw-level-warn); }
+.sev-watch { background: var(--hw-level-watch); }
+.sev-ok { background: var(--hw-level-ok); }
+
+/* ── 左侧色条 ── */
+.accent-bar {
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  flex-shrink: 0;
+}
+
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.1/dist/index.global.js"></script>
+    <script src="https://unpkg.com/lucide@1.8.0/dist/umd/lucide.min.js"></script>
+    <style type="text/tailwindcss">
+  @theme inline {
+    --color-accent: var(--hw-accent);
+    --color-border: var(--hw-border);
+    --color-background: var(--hw-bg);
+    --color-foreground: var(--color-foreground);
+    --color-card: var(--color-card);
+    --color-card-foreground: var(--color-card-foreground);
+    --color-popover: var(--color-popover);
+    --color-popover-foreground: var(--color-popover-foreground);
+    --color-primary: var(--color-primary);
+    --color-primary-foreground: var(--color-primary-foreground);
+    --color-muted: var(--color-muted);
+    --color-muted-foreground: var(--color-muted-foreground);
+    --color-input: var(--color-input);
+    --color-ring: var(--color-ring);
+    --radius-sm: var(--hw-radius-sm);
+    --radius-md: var(--hw-radius-md);
+    --radius-lg: var(--hw-radius-lg);
+    --radius-xl: var(--hw-radius-xl);
+  }
+  @layer base {
+    body { background: var(--hw-bg); color: var(--hw-text-primary); }
+    td, th { @apply break-words; word-break: break-all; word-break: auto-phrase; }
+    th { @apply whitespace-nowrap; }
+  }
+    </style>
+    <style id="semantic-token-fallback">
+      .bg-accent { background-color: var(--hw-accent); }
+      .text-accent { color: var(--hw-accent); }
+      .border-accent { border-color: var(--hw-accent); }
+      .ring-accent { --tw-ring-color: var(--hw-accent); }
+      .bg-border { background-color: var(--hw-border); }
+      .text-border { color: var(--hw-border); }
+      .border-border { border-color: var(--hw-border); }
+      .ring-border { --tw-ring-color: var(--hw-border); }
+      .bg-background { background-color: var(--hw-bg); }
+      .text-background { color: var(--hw-bg); }
+      .border-background { border-color: var(--hw-bg); }
+      .ring-background { --tw-ring-color: var(--hw-bg); }
+      .bg-foreground { background-color: var(--color-foreground); }
+      .text-foreground { color: var(--color-foreground); }
+      .border-foreground { border-color: var(--color-foreground); }
+      .ring-foreground { --tw-ring-color: var(--color-foreground); }
+      .bg-card { background-color: var(--color-card); }
+      .text-card { color: var(--color-card); }
+      .border-card { border-color: var(--color-card); }
+      .ring-card { --tw-ring-color: var(--color-card); }
+      .bg-card-foreground { background-color: var(--color-card-foreground); }
+      .text-card-foreground { color: var(--color-card-foreground); }
+      .border-card-foreground { border-color: var(--color-card-foreground); }
+      .ring-card-foreground { --tw-ring-color: var(--color-card-foreground); }
+      .bg-popover { background-color: var(--color-popover); }
+      .text-popover { color: var(--color-popover); }
+      .border-popover { border-color: var(--color-popover); }
+      .ring-popover { --tw-ring-color: var(--color-popover); }
+      .bg-popover-foreground { background-color: var(--color-popover-foreground); }
+      .text-popover-foreground { color: var(--color-popover-foreground); }
+      .border-popover-foreground { border-color: var(--color-popover-foreground); }
+      .ring-popover-foreground { --tw-ring-color: var(--color-popover-foreground); }
+      .bg-primary { background-color: var(--color-primary); }
+      .text-primary { color: var(--color-primary); }
+      .border-primary { border-color: var(--color-primary); }
+      .ring-primary { --tw-ring-color: var(--color-primary); }
+      .bg-primary-foreground { background-color: var(--color-primary-foreground); }
+      .text-primary-foreground { color: var(--color-primary-foreground); }
+      .border-primary-foreground { border-color: var(--color-primary-foreground); }
+      .ring-primary-foreground { --tw-ring-color: var(--color-primary-foreground); }
+      .bg-muted { background-color: var(--color-muted); }
+      .text-muted { color: var(--color-muted); }
+      .border-muted { border-color: var(--color-muted); }
+      .ring-muted { --tw-ring-color: var(--color-muted); }
+      .bg-muted-foreground { background-color: var(--color-muted-foreground); }
+      .text-muted-foreground { color: var(--color-muted-foreground); }
+      .border-muted-foreground { border-color: var(--color-muted-foreground); }
+      .ring-muted-foreground { --tw-ring-color: var(--color-muted-foreground); }
+      .bg-input { background-color: var(--color-input); }
+      .text-input { color: var(--color-input); }
+      .border-input { border-color: var(--color-input); }
+      .ring-input { --tw-ring-color: var(--color-input); }
+      .bg-ring { background-color: var(--color-ring); }
+      .text-ring { color: var(--color-ring); }
+      .border-ring { border-color: var(--color-ring); }
+      .ring-ring { --tw-ring-color: var(--color-ring); }
+    </style>
+    <style>
+      .no-scrollbar::-webkit-scrollbar { display: none; }
+      .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+      [data-icon] {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        -webkit-mask-size: contain;
+        mask-size: contain;
+        -webkit-mask-repeat: no-repeat;
+        mask-repeat: no-repeat;
+        -webkit-mask-position: center;
+        mask-position: center;
+        background-color: currentColor;
+      }
+    </style>
+</head>
+<body>
+  <div class="app-container">
+    <!-- ========== 侧边栏 ========== -->
+    <aside class="sidebar">
+      <div class="sidebar-logo">
+        <div class="sidebar-logo-icon">作</div>
+        <div class="sidebar-logo-text">作业统计</div>
+      </div>
+
+      <div class="sidebar-section-title">主菜单</div>
+
+      <div class="sidebar-item" data-dom-id="nav-dashboard">
+        <span class="sidebar-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18">
+            <rect x="3" y="3" width="7" height="7" rx="1"/>
+            <rect x="14" y="3" width="7" height="7" rx="1"/>
+            <rect x="3" y="14" width="7" height="7" rx="1"/>
+            <rect x="14" y="14" width="7" height="7" rx="1"/>
+          </svg>
+        </span>
+        <span>概览</span>
+      </div>
+
+      <div class="sidebar-item active">
+        <span class="sidebar-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18">
+            <path d="M9 11l3 3L22 4"/>
+            <path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/>
+          </svg>
+        </span>
+        <span>作业列表</span>
+      </div>
+
+      <div class="sidebar-item" data-dom-id="nav-alerts">
+        <span class="sidebar-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18">
+            <path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
+            <line x1="12" y1="9" x2="12" y2="13"/>
+            <line x1="12" y1="17" x2="12.01" y2="17"/>
+          </svg>
+        </span>
+        <span>预警中心</span>
+        <span class="sidebar-badge">5</span>
+      </div>
+
+      <div class="sidebar-item">
+        <span class="sidebar-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18">
+            <path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/>
+            <circle cx="9" cy="7" r="4"/>
+            <path d="M23 21v-2a4 4 0 00-3-3.87"/>
+            <path d="M16 3.13a4 4 0 010 7.75"/>
+          </svg>
+        </span>
+        <span>学生管理</span>
+      </div>
+
+      <div class="sidebar-item">
+        <span class="sidebar-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18">
+            <path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/>
+          </svg>
+        </span>
+        <span>学科管理</span>
+      </div>
+
+      <div class="sidebar-section-title">数据分析</div>
+
+      <div class="sidebar-item">
+        <span class="sidebar-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18">
+            <line x1="18" y1="20" x2="18" y2="10"/>
+            <line x1="12" y1="20" x2="12" y2="4"/>
+            <line x1="6" y1="20" x2="6" y2="14"/>
+          </svg>
+        </span>
+        <span>统计报表</span>
+      </div>
+
+      <div class="sidebar-item">
+        <span class="sidebar-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18">
+            <circle cx="12" cy="12" r="10"/>
+            <polygon points="10 8 16 12 10 16 10 8"/>
+          </svg>
+        </span>
+        <span>错因分析</span>
+      </div>
+
+      <div class="sidebar-section-title">系统</div>
+
+      <div class="sidebar-item">
+        <span class="sidebar-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z"/>
+          </svg>
+        </span>
+        <span>设置</span>
+      </div>
+    </aside>
+
+    <!-- ========== 主内容 ========== -->
+    <main class="main-content">
+      <!-- 页面头部 -->
+      <header class="page-header">
+        <div class="page-title-group">
+          <h1 class="page-title">作业列表</h1>
+          <p class="page-subtitle">近两周作业完成情况</p>
+        </div>
+        <div class="page-header-actions">
+          <div class="search-input">
+            <span class="search-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="16" height="16">
+                <circle cx="11" cy="11" r="8"/>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+              </svg>
+            </span>
+            <input type="text" placeholder="搜索作业...">
+          </div>
+          <button class="btn btn-secondary" data-dom-id="btn-export">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14">
+              <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            导出
+          </button>
+          <button class="btn btn-primary">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14">
+              <line x1="12" y1="5" x2="12" y2="19"/>
+              <line x1="5" y1="12" x2="19" y2="12"/>
+            </svg>
+            新建作业
+          </button>
+        </div>
+      </header>
+
+      <!-- 筛选栏 -->
+      <div class="filter-bar">
+        <div class="segmented-tabs">
+          <div class="tab-item active">全部 <span style="opacity:0.7">6</span></div>
+          <div class="tab-item">有未交 <span style="opacity:0.7">4</span></div>
+          <div class="tab-item">待订正 <span style="opacity:0.7">5</span></div>
+          <div class="tab-item">二次订正 <span style="opacity:0.7">3</span></div>
+        </div>
+        <div class="filter-right">
+          <div class="dropdown">
+            <span class="dropdown-label">学科：</span>
+            <span class="dropdown-value">全部</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12">
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+          </div>
+          <div class="dropdown">
+            <span class="dropdown-label">类型：</span>
+            <span class="dropdown-value">全部</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12">
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+          </div>
+          <div class="dropdown">
+            <span class="dropdown-label">时间：</span>
+            <span class="dropdown-value">近2周</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12">
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+          </div>
+          <div class="view-toggle">
+            <div class="view-toggle-btn active" title="表格视图">⊞</div>
+            <div class="view-toggle-btn" title="卡片视图">▦</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 统计卡片 -->
+      <div class="stats-row">
+        <div class="stat-card">
+          <div class="stat-accent-bar stat-accent-muted"></div>
+          <div class="stat-content">
+            <div class="stat-label">总作业数</div>
+            <div class="stat-value tabular-nums">6</div>
+            <div class="stat-subtext">5门学科</div>
+          </div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-accent-bar stat-accent-green"></div>
+          <div class="stat-content">
+            <div class="stat-label">平均提交率</div>
+            <div class="stat-value text-success tabular-nums">92%</div>
+            <div class="stat-subtext">较上周 +3%</div>
+          </div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-accent-bar stat-accent-orange"></div>
+          <div class="stat-content">
+            <div class="stat-label">平均订正率</div>
+            <div class="stat-value text-warning tabular-nums">78%</div>
+            <div class="stat-subtext">较上周 +5%</div>
+          </div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-accent-bar stat-accent-red"></div>
+          <div class="stat-content">
+            <div class="stat-label">未交人次</div>
+            <div class="stat-value text-error tabular-nums">7</div>
+            <div class="stat-subtext">涉及4项作业</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 作业表格 -->
+      <div class="table-container">
+        <table class="dt-table">
+          <thead>
+            <tr>
+              <th class="col-checkbox">
+                <div class="custom-checkbox checked"></div>
+              </th>
+              <th class="col-name">作业名称</th>
+              <th class="col-subject">学科</th>
+              <th class="col-type">类型</th>
+              <th class="col-date">日期</th>
+              <th class="col-submit-rate">提交率</th>
+              <th class="col-correction">订正进度</th>
+              <th class="col-action">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <!-- 行 1 -->
+            <tr data-dom-id="table-row-1">
+              <td class="col-checkbox">
+                <div class="custom-checkbox checked"></div>
+              </td>
+              <td class="col-name">
+                <div class="assignment-name">数学单元测试</div>
+              </td>
+              <td class="col-subject">
+                <span class="subject-tag subject-math">数学</span>
+              </td>
+              <td class="col-type">
+                <span class="type-text">随堂测</span>
+              </td>
+              <td class="col-date">
+                <span class="date-text">2026-10-06</span>
+              </td>
+              <td class="col-submit-rate">
+                <div class="submit-rate-cell">
+                  <div class="submit-rate-bar">
+                    <div class="submit-rate-fill green" style="width:95%"></div>
+                  </div>
+                  <span class="submit-rate-text green tabular-nums">95%</span>
+                </div>
+              </td>
+              <td class="col-correction">
+                <div class="correction-cell">
+                  <div class="correction-bar">
+                    <div class="correction-seg done" style="width:66.7%"></div>
+                    <div class="correction-seg pending" style="width:23.8%"></div>
+                    <div class="correction-seg re" style="width:4.8%"></div>
+                  </div>
+                  <div class="correction-text tabular-nums">
+                    <span class="done-count">已订28</span>
+                    <span class="pending-count">待订10</span>
+                    <span class="re-count">二订2</span>
+                  </div>
+                </div>
+              </td>
+              <td class="col-action">
+                <div class="action-cell">
+                  <a class="link-btn" href="#">查看详情</a>
+                  <div class="more-btn">⋯</div>
+                </div>
+              </td>
+            </tr>
+            <!-- 行 2 -->
+            <tr>
+              <td class="col-checkbox">
+                <div class="custom-checkbox checked"></div>
+              </td>
+              <td class="col-name">
+                <div class="assignment-name">语文文言文练习</div>
+              </td>
+              <td class="col-subject">
+                <span class="subject-tag subject-chinese">语文</span>
+              </td>
+              <td class="col-type">
+                <span class="type-text">回家作业</span>
+              </td>
+              <td class="col-date">
+                <span class="date-text">2026-10-05</span>
+              </td>
+              <td class="col-submit-rate">
+                <div class="submit-rate-cell">
+                  <div class="submit-rate-bar">
+                    <div class="submit-rate-fill orange" style="width:90%"></div>
+                  </div>
+                  <span class="submit-rate-text orange tabular-nums">90%</span>
+                </div>
+              </td>
+              <td class="col-correction">
+                <div class="correction-cell">
+                  <div class="correction-bar">
+                    <div class="correction-seg done" style="width:78.9%"></div>
+                    <div class="correction-seg pending" style="width:15.8%"></div>
+                    <div class="correction-seg re" style="width:2.6%"></div>
+                  </div>
+                  <div class="correction-text tabular-nums">
+                    <span class="done-count">已订30</span>
+                    <span class="pending-count">待订6</span>
+                    <span class="re-count">二订1</span>
+                  </div>
+                </div>
+              </td>
+              <td class="col-action">
+                <div class="action-cell">
+                  <a class="link-btn" href="#">查看详情</a>
+                  <div class="more-btn">⋯</div>
+                </div>
+              </td>
+            </tr>
+            <!-- 行 3 -->
+            <tr>
+              <td class="col-checkbox">
+                <div class="custom-checkbox"></div>
+              </td>
+              <td class="col-name">
+                <div class="assignment-name">英语完形填空</div>
+              </td>
+              <td class="col-subject">
+                <span class="subject-tag subject-english">英语</span>
+              </td>
+              <td class="col-type">
+                <span class="type-text">回家作业</span>
+              </td>
+              <td class="col-date">
+                <span class="date-text">2026-10-04</span>
+              </td>
+              <td class="col-submit-rate">
+                <div class="submit-rate-cell">
+                  <div class="submit-rate-bar">
+                    <div class="submit-rate-fill green" style="width:100%"></div>
+                  </div>
+                  <span class="submit-rate-text green tabular-nums">100%</span>
+                </div>
+              </td>
+              <td class="col-correction">
+                <div class="correction-cell">
+                  <div class="correction-bar">
+                    <div class="correction-seg done" style="width:83.3%"></div>
+                    <div class="correction-seg pending" style="width:11.9%"></div>
+                    <div class="correction-seg re" style="width:0%"></div>
+                  </div>
+                  <div class="correction-text tabular-nums">
+                    <span class="done-count">已订35</span>
+                    <span class="pending-count">待订5</span>
+                    <span class="re-count">二订0</span>
+                  </div>
+                </div>
+              </td>
+              <td class="col-action">
+                <div class="action-cell">
+                  <a class="link-btn" href="#">查看详情</a>
+                  <div class="more-btn">⋯</div>
+                </div>
+              </td>
+            </tr>
+            <!-- 行 4 -->
+            <tr>
+              <td class="col-checkbox">
+                <div class="custom-checkbox"></div>
+              </td>
+              <td class="col-name">
+                <div class="assignment-name">物理电学实验报告</div>
+              </td>
+              <td class="col-subject">
+                <span class="subject-tag subject-physics">物理</span>
+              </td>
+              <td class="col-type">
+                <span class="type-text">常规</span>
+              </td>
+              <td class="col-date">
+                <span class="date-text">2026-10-03</span>
+              </td>
+              <td class="col-submit-rate">
+                <div class="submit-rate-cell">
+                  <div class="submit-rate-bar">
+                    <div class="submit-rate-fill orange" style="width:83%"></div>
+                  </div>
+                  <span class="submit-rate-text orange tabular-nums">83%</span>
+                </div>
+              </td>
+              <td class="col-correction">
+                <div class="correction-cell">
+                  <div class="correction-bar">
+                    <div class="correction-seg done" style="width:57.1%"></div>
+                    <div class="correction-seg pending" style="width:34.3%"></div>
+                    <div class="correction-seg re" style="width:8.6%"></div>
+                  </div>
+                  <div class="correction-text tabular-nums">
+                    <span class="done-count">已订20</span>
+                    <span class="pending-count">待订12</span>
+                    <span class="re-count">二订3</span>
+                  </div>
+                </div>
+              </td>
+              <td class="col-action">
+                <div class="action-cell">
+                  <a class="link-btn" href="#">查看详情</a>
+                  <div class="more-btn">⋯</div>
+                </div>
+              </td>
+            </tr>
+            <!-- 行 5 -->
+            <tr>
+              <td class="col-checkbox">
+                <div class="custom-checkbox"></div>
+              </td>
+              <td class="col-name">
+                <div class="assignment-name">化学方程式配平</div>
+              </td>
+              <td class="col-subject">
+                <span class="subject-tag subject-chemistry">化学</span>
+              </td>
+              <td class="col-type">
+                <span class="type-text">回家作业</span>
+              </td>
+              <td class="col-date">
+                <span class="date-text">2026-10-02</span>
+              </td>
+              <td class="col-submit-rate">
+                <div class="submit-rate-cell">
+                  <div class="submit-rate-bar">
+                    <div class="submit-rate-fill green" style="width:98%"></div>
+                  </div>
+                  <span class="submit-rate-text green tabular-nums">98%</span>
+                </div>
+              </td>
+              <td class="col-correction">
+                <div class="correction-cell">
+                  <div class="correction-bar">
+                    <div class="correction-seg done" style="width:90.5%"></div>
+                    <div class="correction-seg pending" style="width:7.1%"></div>
+                    <div class="correction-seg re" style="width:0%"></div>
+                  </div>
+                  <div class="correction-text tabular-nums">
+                    <span class="done-count">已订38</span>
+                    <span class="pending-count">待订3</span>
+                    <span class="re-count">二订0</span>
+                  </div>
+                </div>
+              </td>
+              <td class="col-action">
+                <div class="action-cell">
+                  <a class="link-btn" href="#">查看详情</a>
+                  <div class="more-btn">⋯</div>
+                </div>
+              </td>
+            </tr>
+            <!-- 行 6 -->
+            <tr>
+              <td class="col-checkbox">
+                <div class="custom-checkbox"></div>
+              </td>
+              <td class="col-name">
+                <div class="assignment-name">月考数学</div>
+              </td>
+              <td class="col-subject">
+                <span class="subject-tag subject-math">数学</span>
+              </td>
+              <td class="col-type">
+                <span class="type-text">月考/模拟</span>
+              </td>
+              <td class="col-date">
+                <span class="date-text">2026-09-30</span>
+              </td>
+              <td class="col-submit-rate">
+                <div class="submit-rate-cell">
+                  <div class="submit-rate-bar">
+                    <div class="submit-rate-fill green" style="width:100%"></div>
+                  </div>
+                  <span class="submit-rate-text green tabular-nums">100%</span>
+                </div>
+              </td>
+              <td class="col-correction">
+                <div class="correction-cell">
+                  <div class="correction-bar">
+                    <div class="correction-seg done" style="width:76.2%"></div>
+                    <div class="correction-seg pending" style="width:19%"></div>
+                    <div class="correction-seg re" style="width:4.8%"></div>
+                  </div>
+                  <div class="correction-text tabular-nums">
+                    <span class="done-count">已订32</span>
+                    <span class="pending-count">待订8</span>
+                    <span class="re-count">二订2</span>
+                  </div>
+                </div>
+              </td>
+              <td class="col-action">
+                <div class="action-cell">
+                  <a class="link-btn" href="#">查看详情</a>
+                  <div class="more-btn">⋯</div>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <!-- 底部操作栏 -->
+        <div class="bottom-bar">
+          <div class="selected-count">已选 <strong>2</strong> 项</div>
+          <div class="bottom-actions">
+            <button class="bottom-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13">
+                <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+              批量导出
+            </button>
+            <button class="bottom-btn primary">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13">
+                <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/>
+                <polyline points="22,6 12,13 2,6"/>
+              </svg>
+              批量催交
+            </button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+    <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: var(--hw-bg);
+      color: var(--hw-text-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      min-height: 100vh;
+    }
+
+    .app-container {
+      width: 1280px;
+      margin: 0 auto;
+      display: flex;
+      min-height: 100vh;
+    }
+
+    /* ========== 侧边栏 ========== */
+    .sidebar {
+      width: 220px;
+      background: var(--hw-panel);
+      border-right: 1px solid var(--hw-border);
+      flex-shrink: 0;
+      padding: 20px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .sidebar-logo {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 8px 20px;
+      border-bottom: 1px solid var(--hw-border);
+      margin-bottom: 12px;
+    }
+
+    .sidebar-logo-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, var(--hw-accent), #7aa8ff);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      font-weight: 700;
+      color: #fff;
+    }
+
+    .sidebar-logo-text {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--hw-text-primary);
+    }
+
+    .sidebar-section-title {
+      font-size: 11px;
+      color: var(--hw-text-muted);
+      padding: 12px 8px 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .sidebar-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      color: var(--hw-text-muted);
+      font-size: 13px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .sidebar-item:hover {
+      background: var(--hw-panel-2);
+      color: var(--hw-text-primary);
+    }
+
+    .sidebar-item.active {
+      background: rgba(76, 141, 255, 0.12);
+      color: var(--hw-accent);
+      font-weight: 500;
+    }
+
+    .sidebar-icon {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .sidebar-badge {
+      margin-left: auto;
+      background: var(--hw-level-urgent);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 9999px;
+      line-height: 14px;
+    }
+
+    /* ========== 主内容 ========== */
+    .main-content {
+      flex: 1;
+      padding: 24px;
+      overflow-y: auto;
+    }
+
+    /* ---------- 页面头部 ---------- */
+    .page-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      margin-bottom: 20px;
+    }
+
+    .page-title-group {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .page-title {
+      font-size: 24px;
+      font-weight: 600;
+      line-height: 32px;
+      color: var(--hw-text-primary);
+    }
+
+    .page-subtitle {
+      font-size: 13px;
+      color: var(--hw-text-muted);
+    }
+
+    .page-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .search-input {
+      position: relative;
+      width: 240px;
+    }
+
+    .search-input input {
+      width: 100%;
+      height: 34px;
+      padding: 0 12px 0 34px;
+      background: var(--hw-panel);
+      border: 1px solid var(--hw-border);
+      border-radius: 8px;
+      color: var(--hw-text-primary);
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+
+    .search-input input::placeholder {
+      color: var(--hw-text-muted);
+    }
+
+    .search-input input:focus {
+      border-color: var(--hw-accent);
+    }
+
+    .search-icon {
+      position: absolute;
+      left: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 16px;
+      height: 16px;
+      color: var(--hw-text-muted);
+    }
+
+    .btn {
+      height: 34px;
+      padding: 0 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      border: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s;
+      white-space: nowrap;
+    }
+
+    .btn-secondary {
+      background: var(--hw-panel);
+      color: var(--hw-text-primary);
+      border: 1px solid var(--hw-border);
+    }
+
+    .btn-secondary:hover {
+      background: var(--hw-panel-2);
+      border-color: #3a4152;
+    }
+
+    .btn-primary {
+      background: var(--hw-accent);
+      color: #fff;
+    }
+
+    .btn-primary:hover {
+      background: #3d7aeb;
+    }
+
+    /* ---------- 筛选栏 ---------- */
+    .filter-bar {
+      background: var(--hw-panel);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .segmented-tabs {
+      display: flex;
+      gap: 4px;
+      position: relative;
+    }
+
+    .tab-item {
+      padding: 6px 14px;
+      font-size: 13px;
+      color: var(--hw-text-muted);
+      cursor: pointer;
+      border-radius: 6px;
+      position: relative;
+      transition: color 0.15s;
+    }
+
+    .tab-item:hover {
+      color: var(--hw-text-primary);
+    }
+
+    .tab-item.active {
+      color: var(--hw-accent);
+      font-weight: 500;
+    }
+
+    .tab-item.active::after {
+      content: '';
+      position: absolute;
+      bottom: -16px;
+      left: 14px;
+      right: 14px;
+      height: 2px;
+      background: var(--hw-accent);
+      border-radius: 2px 2px 0 0;
+    }
+
+    .filter-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .dropdown {
+      height: 30px;
+      padding: 0 10px;
+      background: var(--hw-panel-2);
+      border: 1px solid var(--hw-border);
+      border-radius: 6px;
+      color: var(--hw-text-muted);
+      font-size: 12px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: all 0.15s;
+    }
+
+    .dropdown:hover {
+      border-color: #3a4152;
+      color: var(--hw-text-primary);
+    }
+
+    .dropdown-label {
+      color: var(--hw-text-muted);
+    }
+
+    .dropdown-value {
+      color: var(--hw-text-primary);
+    }
+
+    .view-toggle {
+      display: flex;
+      background: var(--hw-panel-2);
+      border-radius: 6px;
+      padding: 2px;
+      margin-left: 4px;
+    }
+
+    .view-toggle-btn {
+      width: 30px;
+      height: 26px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 4px;
+      color: var(--hw-text-muted);
+      cursor: pointer;
+      transition: all 0.15s;
+      font-size: 14px;
+    }
+
+    .view-toggle-btn:hover {
+      color: var(--hw-text-primary);
+    }
+
+    .view-toggle-btn.active {
+      background: var(--hw-accent);
+      color: #fff;
+    }
+
+    /* ---------- 统计卡片行 ---------- */
+    .stats-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .stat-card {
+      background: var(--hw-panel);
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      align-items: stretch;
+      gap: 12px;
+      overflow: hidden;
+    }
+
+    .stat-accent-bar {
+      width: 3px;
+      border-radius: 0 2px 2px 0;
+      flex-shrink: 0;
+      margin: -16px 0 -16px -16px;
+    }
+
+    .stat-accent-muted { background: var(--hw-text-muted); opacity: 0.4; }
+    .stat-accent-green { background: var(--hw-level-ok); }
+    .stat-accent-orange { background: var(--hw-level-warn); }
+    .stat-accent-red { background: var(--hw-level-urgent); }
+
+    .stat-content {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 1;
+    }
+
+    .stat-label {
+      font-size: 12px;
+      color: var(--hw-text-muted);
+    }
+
+    .stat-value {
+      font-size: 22px;
+      font-weight: 700;
+      line-height: 28px;
+      color: var(--hw-text-primary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .stat-value.text-success { color: var(--hw-level-ok); }
+    .stat-value.text-warning { color: var(--hw-level-warn); }
+    .stat-value.text-error { color: var(--hw-level-urgent); }
+
+    .stat-subtext {
+      font-size: 11px;
+      color: var(--hw-text-muted);
+    }
+
+    /* ---------- 表格容器 ---------- */
+    .table-container {
+      background: var(--hw-panel);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .dt-table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 13px;
+    }
+
+    .dt-table th {
+      text-align: left;
+      font-weight: 500;
+      font-size: 12px;
+      color: var(--hw-text-muted);
+      padding: 10px 12px;
+      background: var(--hw-panel-2);
+      border-bottom: 1px solid var(--hw-border);
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      white-space: nowrap;
+    }
+
+    .dt-table td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--hw-border);
+      vertical-align: middle;
+    }
+
+    .dt-table tbody tr {
+      transition: background 0.15s;
+    }
+
+    .dt-table tbody tr:hover {
+      background: rgba(76, 141, 255, 0.04);
+    }
+
+    .dt-table tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    .col-checkbox { width: 40px; text-align: center; }
+    .col-name { width: 200px; }
+    .col-subject { width: 80px; text-align: center; }
+    .col-type { width: 80px; }
+    .col-date { width: 100px; }
+    .col-submit-rate { width: 160px; }
+    .col-correction { width: 200px; }
+    .col-action { width: 120px; text-align: right; }
+
+    .custom-checkbox {
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      border: 1.5px solid var(--hw-border);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all 0.15s;
+      background: transparent;
+    }
+
+    .custom-checkbox:hover {
+      border-color: var(--hw-accent);
+    }
+
+    .custom-checkbox.checked {
+      background: var(--hw-accent);
+      border-color: var(--hw-accent);
+    }
+
+    .custom-checkbox.checked::after {
+      content: '';
+      width: 10px;
+      height: 6px;
+      border-left: 2px solid #fff;
+      border-bottom: 2px solid #fff;
+      transform: rotate(-45deg) translate(1px, -1px);
+    }
+
+    .assignment-name {
+      font-weight: 500;
+      color: var(--hw-text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .subject-tag {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 16px;
+    }
+
+    .subject-math { background: rgba(76, 141, 255, 0.15); color: var(--hw-accent); }
+    .subject-chinese { background: rgba(255, 92, 92, 0.15); color: var(--hw-level-urgent); }
+    .subject-english { background: rgba(140, 233, 154, 0.15); color: var(--hw-level-ok); }
+    .subject-physics { background: rgba(199, 125, 255, 0.15); color: #c77dff; }
+    .subject-chemistry { background: rgba(255, 209, 102, 0.15); color: var(--hw-level-warn); }
+
+    .type-text {
+      font-size: 12px;
+      color: var(--hw-text-muted);
+    }
+
+    .date-text {
+      font-size: 12px;
+      color: var(--hw-text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* 提交率 */
+    .submit-rate-cell {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .submit-rate-bar {
+      flex: 1;
+      height: 6px;
+      background: var(--hw-panel-2);
+      border-radius: 9999px;
+      overflow: hidden;
+    }
+
+    .submit-rate-fill {
+      height: 100%;
+      border-radius: 9999px;
+      transition: width 0.3s;
+    }
+
+    .submit-rate-fill.green { background: var(--hw-level-ok); }
+    .submit-rate-fill.orange { background: var(--hw-level-warn); }
+
+    .submit-rate-text {
+      font-size: 12px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      min-width: 60px;
+      text-align: right;
+    }
+
+    .submit-rate-text.green { color: var(--hw-level-ok); }
+    .submit-rate-text.orange { color: var(--hw-level-warn); }
+
+    /* 订正进度 */
+    .correction-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .correction-bar {
+      height: 6px;
+      border-radius: 9999px;
+      overflow: hidden;
+      display: flex;
+      background: var(--hw-panel-2);
+    }
+
+    .correction-seg {
+      height: 100%;
+    }
+
+    .correction-seg.done { background: var(--hw-level-ok); }
+    .correction-seg.pending { background: var(--hw-level-warn); }
+    .correction-seg.re { background: var(--hw-level-urgent); }
+
+    .correction-text {
+      font-size: 11px;
+      color: var(--hw-text-muted);
+      display: flex;
+      gap: 8px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .correction-text .done-count { color: var(--hw-level-ok); }
+    .correction-text .pending-count { color: var(--hw-level-warn); }
+    .correction-text .re-count { color: var(--hw-level-urgent); }
+
+    /* 操作列 */
+    .action-cell {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    .link-btn {
+      font-size: 12px;
+      color: var(--hw-accent);
+      cursor: pointer;
+      text-decoration: none;
+      transition: opacity 0.15s;
+    }
+
+    .link-btn:hover {
+      opacity: 0.8;
+    }
+
+    .more-btn {
+      width: 24px;
+      height: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 4px;
+      color: var(--hw-text-muted);
+      cursor: pointer;
+      font-size: 16px;
+      line-height: 1;
+      transition: all 0.15s;
+    }
+
+    .more-btn:hover {
+      background: var(--hw-panel-2);
+      color: var(--hw-text-primary);
+    }
+
+    /* ---------- 底部操作栏 ---------- */
+    .bottom-bar {
+      background: var(--hw-panel);
+      border-top: 1px solid var(--hw-border);
+      border-radius: 0 0 12px 12px;
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .selected-count {
+      font-size: 13px;
+      color: var(--hw-text-muted);
+    }
+
+    .selected-count strong {
+      color: var(--hw-text-primary);
+      font-weight: 600;
+    }
+
+    .bottom-actions {
+      display: flex;
+      gap: 8px;
+    }
+
+    .bottom-btn {
+      height: 30px;
+      padding: 0 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      border: 1px solid var(--hw-border);
+      background: var(--hw-panel-2);
+      color: var(--hw-text-primary);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: all 0.15s;
+    }
+
+    .bottom-btn:hover {
+      background: var(--hw-border);
+      border-color: #3a4152;
+    }
+
+    .bottom-btn.primary {
+      background: var(--hw-accent);
+      border-color: var(--hw-accent);
+      color: #fff;
+    }
+
+    .bottom-btn.primary:hover {
+      background: #3d7aeb;
+      border-color: #3d7aeb;
+    }
+  </style>
+</body>
+</html>

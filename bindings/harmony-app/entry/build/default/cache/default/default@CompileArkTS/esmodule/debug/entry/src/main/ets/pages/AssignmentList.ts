@@ -1,7 +1,7 @@
 if (!("finalizeConstruction" in ViewPU.prototype)) {
     Reflect.set(ViewPU.prototype, "finalizeConstruction", () => { });
 }
-interface AssignmentList_Params {
+interface AssignmentListPage_Params {
     all?: AssignmentSummary[];
     filter?: AssignmentFilter;
 }
@@ -9,11 +9,11 @@ import { Skeleton, Space } from "@bundle:com.drafftink.homework/entry/ets/common
 import type { AssignmentSummary, AssignmentFilter } from '../common/Models';
 import { classId } from "@bundle:com.drafftink.homework/entry/ets/common/Session";
 import { repo, filterAssignments, ratio } from "@bundle:com.drafftink.homework/entry/ets/common/Repo";
-import { TopBar, BottomNav, ROUTE_ASSIGNMENT_LIST } from "@bundle:com.drafftink.homework/entry/ets/components/Chrome";
+import { TopBar } from "@bundle:com.drafftink.homework/entry/ets/components/Chrome";
 import { FilterTab } from "@bundle:com.drafftink.homework/entry/ets/components/Chips";
 import { AssignmentCard } from "@bundle:com.drafftink.homework/entry/ets/components/Cards";
 import { SummaryCard } from "@bundle:com.drafftink.homework/entry/ets/components/Stats";
-class AssignmentList extends ViewPU {
+export class AssignmentListPage extends ViewPU {
     constructor(parent, params, __localStorage, elmtId = -1, paramsLambda = undefined, extraInfo) {
         super(parent, __localStorage, elmtId, extraInfo);
         if (typeof paramsLambda === "function") {
@@ -24,7 +24,7 @@ class AssignmentList extends ViewPU {
         this.setInitiallyProvidedValue(params);
         this.finalizeConstruction();
     }
-    setInitiallyProvidedValue(params: AssignmentList_Params) {
+    setInitiallyProvidedValue(params: AssignmentListPage_Params) {
         if (params.all !== undefined) {
             this.all = params.all;
         }
@@ -32,7 +32,7 @@ class AssignmentList extends ViewPU {
             this.filter = params.filter;
         }
     }
-    updateStateVars(params: AssignmentList_Params) {
+    updateStateVars(params: AssignmentListPage_Params) {
     }
     purgeVariableDependenciesOnElmtId(rmElmtId) {
         this.__all.purgeDependencyOnElmtId(rmElmtId);
@@ -105,7 +105,7 @@ class AssignmentList extends ViewPU {
                         title: '作业列表',
                         subtitle: `共 ${this.all.length} 次作业`,
                         showBack: true
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 64, col: 7 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 66, col: 7 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -148,7 +148,7 @@ class AssignmentList extends ViewPU {
                     let componentCall = new SummaryCard(this, {
                         label: '提交率', value: `${this.submitRate()}%`,
                         subtext: '近两周', accent: 'ok'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 74, col: 13 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 76, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -174,7 +174,7 @@ class AssignmentList extends ViewPU {
                     let componentCall = new SummaryCard(this, {
                         label: '订正率', value: `${this.correctionRate()}%`,
                         subtext: '已订正/已交', accent: 'warn'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 78, col: 13 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 80, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -200,7 +200,7 @@ class AssignmentList extends ViewPU {
                     let componentCall = new SummaryCard(this, {
                         label: '未交', value: `${this.missingTotal()}`,
                         subtext: '人次', accent: 'urgent'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 82, col: 13 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 84, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -235,7 +235,7 @@ class AssignmentList extends ViewPU {
                         label: '全部', count: this.countOf('all'),
                         active: this.filter === 'all',
                         onTap: () => this.filter = 'all'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 91, col: 13 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 93, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -262,7 +262,7 @@ class AssignmentList extends ViewPU {
                         label: '有未交', count: this.countOf('missing'),
                         active: this.filter === 'missing',
                         onTap: () => this.filter = 'missing'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 96, col: 13 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 98, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -289,7 +289,7 @@ class AssignmentList extends ViewPU {
                         label: '待订正', count: this.countOf('pending'),
                         active: this.filter === 'pending',
                         onTap: () => this.filter = 'pending'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 101, col: 13 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 103, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -316,7 +316,7 @@ class AssignmentList extends ViewPU {
                         label: '二次订正', count: this.countOf('re'),
                         active: this.filter === 're',
                         onTap: () => this.filter = 're'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 106, col: 13 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 108, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -351,7 +351,7 @@ class AssignmentList extends ViewPU {
                 {
                     this.observeComponentCreation2((elmtId, isInitialRender) => {
                         if (isInitialRender) {
-                            let componentCall = new AssignmentCard(this, { data: a }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 117, col: 15 });
+                            let componentCall = new AssignmentCard(this, { data: a }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 119, col: 15 });
                             ViewPU.create(componentCall);
                             let paramsLambda = () => {
                                 return {
@@ -375,25 +375,6 @@ class AssignmentList extends ViewPU {
         Column.pop();
         Column.pop();
         Scroll.pop();
-        {
-            this.observeComponentCreation2((elmtId, isInitialRender) => {
-                if (isInitialRender) {
-                    let componentCall = new BottomNav(this, { active: ROUTE_ASSIGNMENT_LIST }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/AssignmentList.ets", line: 129, col: 7 });
-                    ViewPU.create(componentCall);
-                    let paramsLambda = () => {
-                        return {
-                            active: ROUTE_ASSIGNMENT_LIST
-                        };
-                    };
-                    componentCall.paramsGenerator_ = paramsLambda;
-                }
-                else {
-                    this.updateStateVarsOfChildByElmtId(elmtId, {
-                        active: ROUTE_ASSIGNMENT_LIST
-                    });
-                }
-            }, { name: "BottomNav" });
-        }
         Column.pop();
     }
     rerender() {
@@ -401,8 +382,4 @@ class AssignmentList extends ViewPU {
     }
     public __resetStateVarsOnReuse__Internal(params: Object): void {
     }
-    static getEntryName(): string {
-        return "AssignmentList";
-    }
 }
-registerNamedRoute(() => new AssignmentList(undefined, {}), "", { bundleName: "com.drafftink.homework", moduleName: "entry", pagePath: "pages/AssignmentList", pageFullPath: "entry/src/main/ets/pages/AssignmentList", integratedHsp: "false", moduleType: "followWithHap" });

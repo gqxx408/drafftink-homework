@@ -28,6 +28,8 @@ pub mod ffi;
 pub mod limits;
 pub mod logger;
 pub mod snapshot;
+/// 同步链路的传输端口（`homework-sync` 只依赖它，不依赖具体传输实现）
+pub mod transport;
 /// 写路径的共享模型（归并/幂等口径，见模块文档）
 pub mod writes;
 
@@ -46,3 +48,4 @@ pub use snapshot::{
     ClassRow, ClassSnapshot, RemoteEventRow, ScoreRecord, SnapshotRepository, StudentRow,
     StudentSnapshot, SubjectSnapshot, SubmissionRow, WarningDecision, WarningSnapshot, WarningWrite,
 };
+pub use transport::{Transport, TransportError};

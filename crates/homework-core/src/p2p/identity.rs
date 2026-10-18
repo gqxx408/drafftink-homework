@@ -116,7 +116,9 @@ impl TeacherIdentity {
 
     /// 构造并签名一条事件。
     pub fn sign_event(&self, payload: EventPayload) -> Result<SignedEvent> {
-        SignedEvent::new(payload, &self.keypair)
+        // `SignedEvent::new` 现在返回 `hub_p2p_types::Result`（轻量错误类型），
+        // 经 `anyhow::Error::from`（blanket impl）转成本 crate 的 `anyhow::Result`。
+        SignedEvent::new(payload, &self.keypair).map_err(anyhow::Error::from)
     }
 
     /// 验签：任何节点都能校验（公钥与签名都在事件里）。

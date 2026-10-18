@@ -73,6 +73,8 @@ struct AssignmentDto {
     id: i32,
     date: String,
     title: String,
+    /// 学科（assignments.subject 列，界面展示用；空串 = 未填）。
+    subject: String,
     /// 落库字符串（regular / homework / quiz / mock / final / competition）。
     exam_type: String,
 }
@@ -287,6 +289,7 @@ async fn list_assignments(
             id: a.id,
             date: a.date,
             title: a.title,
+            subject: a.subject,
             exam_type: a.exam_type.as_str().to_string(),
         })
         .collect())
@@ -397,6 +400,8 @@ async fn create_assignment(
     date: String,
     content: String,
     exam_type: String,
+    // 学科（可选；不传/空 = 未填，assignments.subject 落空串）。
+    subject: Option<String>,
 ) -> Result<i32, String> {
     let teacher_id = current_teacher_id(&state)?;
     facade::assert_class_owner(&state.pool, teacher_id, class_id)
@@ -404,9 +409,16 @@ async fn create_assignment(
         .map_err(|e| e.to_string())?;
     // 字符串 → ExamType；未知值回退 Regular（与 facade/中枢约定一致）。
     let exam = exam_type.parse::<ExamType>().unwrap_or(ExamType::Regular);
-    let a = facade::add_assignment(&state.pool, class_id, &date, &content, exam)
-        .await
-        .map_err(|e| e.to_string())?;
+    let a = facade::add_assignment(
+        &state.pool,
+        class_id,
+        &date,
+        subject.as_deref().unwrap_or(""),
+        &content,
+        exam,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(a.id)
 }
 

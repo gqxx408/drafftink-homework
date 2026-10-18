@@ -68,6 +68,11 @@ homework-core = { path = "crates/homework-core" }
 # 平台无关端口 + 跨 FFI 稳定 DTO（提示词「预警核心跨平台 FFI」S1 阶段）。
 # 依赖方向恒为 core → ports → （无 I/O）；ports 不得反向依赖 core。
 homework-ports = { path = "crates/homework-ports" }
+# 轻量 P2P 事件类型与溯源 id（SignedEvent / EventPayload / TraceId）。
+# ⚠️ 零 sqlx、零 libp2p、零网络——从 hub-p2p 拆出，使 homework-sync 手机端不再拉进
+# libp2p 网络栈与 sqlx/libsqlite3-sys（fjall 迁移要消除的 C 符号冲突与体积膨胀）。
+# 红线：本 crate 的依赖必须保持纯 Rust、无原生代码（见 scripts/check-sync-deps.sh）。
+hub-p2p-types = { path = "crates/hub-p2p-types" }
 # 预警领域层：快照合并 + 唯一判定源。**零 driver 依赖**，
 # 故桌面 sqlx 与移动 rusqlite 这两个互斥 driver 能共用同一份判定逻辑。
 homework-domain = { path = "crates/homework-domain" }

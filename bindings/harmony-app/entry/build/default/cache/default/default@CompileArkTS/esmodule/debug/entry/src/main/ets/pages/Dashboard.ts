@@ -1,32 +1,37 @@
 if (!("finalizeConstruction" in ViewPU.prototype)) {
     Reflect.set(ViewPU.prototype, "finalizeConstruction", () => { });
 }
-interface Dashboard_Params {
+interface DashboardPage_Params {
+    /** 「今日作业 → 查看全部」：切到作业 Tab（由 Index 处理） */
+    onOpenAssignments?: () => void;
     overview?: ClassOverview;
     attention?: AlertItem[];
 }
-import router from "@ohos:router";
 import { Skeleton, Space } from "@bundle:com.drafftink.homework/entry/ets/common/Theme";
 import { emptyClassOverview } from "@bundle:com.drafftink.homework/entry/ets/common/Models";
 import type { ClassOverview, AlertItem } from "@bundle:com.drafftink.homework/entry/ets/common/Models";
 import { classId } from "@bundle:com.drafftink.homework/entry/ets/common/Session";
 import { repo, openAlertCount } from "@bundle:com.drafftink.homework/entry/ets/common/Repo";
-import { TopBar, BottomNav, ROUTE_DASHBOARD, ROUTE_ASSIGNMENT_LIST } from "@bundle:com.drafftink.homework/entry/ets/components/Chrome";
+import { TopBar } from "@bundle:com.drafftink.homework/entry/ets/components/Chrome";
 import { SectionHeader, StatCard } from "@bundle:com.drafftink.homework/entry/ets/components/Stats";
 import { BarChart, CorrectionBars } from "@bundle:com.drafftink.homework/entry/ets/components/Charts";
 import { StudentCard } from "@bundle:com.drafftink.homework/entry/ets/components/Cards";
-class Dashboard extends ViewPU {
+export class DashboardPage extends ViewPU {
     constructor(parent, params, __localStorage, elmtId = -1, paramsLambda = undefined, extraInfo) {
         super(parent, __localStorage, elmtId, extraInfo);
         if (typeof paramsLambda === "function") {
             this.paramsGenerator_ = paramsLambda;
         }
+        this.onOpenAssignments = undefined;
         this.__overview = new ObservedPropertyObjectPU(emptyClassOverview(), this, "overview");
         this.__attention = new ObservedPropertyObjectPU([], this, "attention");
         this.setInitiallyProvidedValue(params);
         this.finalizeConstruction();
     }
-    setInitiallyProvidedValue(params: Dashboard_Params) {
+    setInitiallyProvidedValue(params: DashboardPage_Params) {
+        if (params.onOpenAssignments !== undefined) {
+            this.onOpenAssignments = params.onOpenAssignments;
+        }
         if (params.overview !== undefined) {
             this.overview = params.overview;
         }
@@ -34,7 +39,7 @@ class Dashboard extends ViewPU {
             this.attention = params.attention;
         }
     }
-    updateStateVars(params: Dashboard_Params) {
+    updateStateVars(params: DashboardPage_Params) {
     }
     purgeVariableDependenciesOnElmtId(rmElmtId) {
         this.__overview.purgeDependencyOnElmtId(rmElmtId);
@@ -46,6 +51,8 @@ class Dashboard extends ViewPU {
         SubscriberManager.Get().delete(this.id__());
         this.aboutToBeDeletedInternal();
     }
+    /** 「今日作业 → 查看全部」：切到作业 Tab（由 Index 处理） */
+    private onOpenAssignments?: () => void;
     private __overview: ObservedPropertyObjectPU<ClassOverview>;
     get overview() {
         return this.__overview.get();
@@ -85,7 +92,7 @@ class Dashboard extends ViewPU {
                         title: this.overview.className,
                         subtitle: `共${this.overview.studentCount}名学生 · 今日概览`,
                         badge: openAlertCount(repo().getAlerts(classId()))
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 39, col: 7 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 43, col: 7 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -128,14 +135,22 @@ class Dashboard extends ViewPU {
                     let componentCall = new SectionHeader(this, {
                         title: '今日作业',
                         linkText: '查看全部',
-                        onLink: () => router.replaceUrl({ url: ROUTE_ASSIGNMENT_LIST })
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 49, col: 13 });
+                        onLink: () => {
+                            if (this.onOpenAssignments) {
+                                this.onOpenAssignments();
+                            }
+                        }
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 53, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
                             title: '今日作业',
                             linkText: '查看全部',
-                            onLink: () => router.replaceUrl({ url: ROUTE_ASSIGNMENT_LIST })
+                            onLink: () => {
+                                if (this.onOpenAssignments) {
+                                    this.onOpenAssignments();
+                                }
+                            }
                         };
                     };
                     componentCall.paramsGenerator_ = paramsLambda;
@@ -159,7 +174,7 @@ class Dashboard extends ViewPU {
                         value: `${this.overview.todayAssignmentCount}`,
                         subtext: `${this.overview.todayAssignmentCount}门学科`,
                         accent: 'muted'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 55, col: 15 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 63, col: 15 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -190,7 +205,7 @@ class Dashboard extends ViewPU {
                         subtext: `未交 ${this.overview.todayMissing} 人`,
                         accent: 'ok',
                         highlight: `${this.overview.todayMissing}`
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 61, col: 15 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 69, col: 15 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -226,7 +241,7 @@ class Dashboard extends ViewPU {
         {
             this.observeComponentCreation2((elmtId, isInitialRender) => {
                 if (isInitialRender) {
-                    let componentCall = new SectionHeader(this, { title: '订正追踪' }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 74, col: 13 });
+                    let componentCall = new SectionHeader(this, { title: '订正追踪' }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 82, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -253,7 +268,7 @@ class Dashboard extends ViewPU {
                         value: `${this.overview.pendingCorrection}`,
                         subtext: '',
                         accent: 'warn'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 76, col: 15 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 84, col: 15 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -283,7 +298,7 @@ class Dashboard extends ViewPU {
                         value: `${this.overview.reCorrection}`,
                         subtext: '需重点关注',
                         accent: 'urgent'
-                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 82, col: 15 });
+                    }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 90, col: 15 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -317,7 +332,7 @@ class Dashboard extends ViewPU {
         {
             this.observeComponentCreation2((elmtId, isInitialRender) => {
                 if (isInitialRender) {
-                    let componentCall = new SectionHeader(this, { title: '本周提交率' }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 94, col: 13 });
+                    let componentCall = new SectionHeader(this, { title: '本周提交率' }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 102, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -336,7 +351,7 @@ class Dashboard extends ViewPU {
         {
             this.observeComponentCreation2((elmtId, isInitialRender) => {
                 if (isInitialRender) {
-                    let componentCall = new BarChart(this, { data: repo().getWeekRates(classId()) }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 95, col: 13 });
+                    let componentCall = new BarChart(this, { data: repo().getWeekRates(classId()) }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 103, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -363,7 +378,7 @@ class Dashboard extends ViewPU {
         {
             this.observeComponentCreation2((elmtId, isInitialRender) => {
                 if (isInitialRender) {
-                    let componentCall = new SectionHeader(this, { title: '订正概览' }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 101, col: 13 });
+                    let componentCall = new SectionHeader(this, { title: '订正概览' }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 109, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -382,7 +397,7 @@ class Dashboard extends ViewPU {
         {
             this.observeComponentCreation2((elmtId, isInitialRender) => {
                 if (isInitialRender) {
-                    let componentCall = new CorrectionBars(this, { slices: repo().getCorrectionSlices(classId()) }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 102, col: 13 });
+                    let componentCall = new CorrectionBars(this, { slices: repo().getCorrectionSlices(classId()) }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 110, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -409,7 +424,7 @@ class Dashboard extends ViewPU {
         {
             this.observeComponentCreation2((elmtId, isInitialRender) => {
                 if (isInitialRender) {
-                    let componentCall = new SectionHeader(this, { title: '需要关注' }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 108, col: 13 });
+                    let componentCall = new SectionHeader(this, { title: '需要关注' }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 116, col: 13 });
                     ViewPU.create(componentCall);
                     let paramsLambda = () => {
                         return {
@@ -442,7 +457,7 @@ class Dashboard extends ViewPU {
                                 studentNumber: a.studentNumber,
                                 reason: a.reason,
                                 severity: a.severity
-                            }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 111, col: 17 });
+                            }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 119, col: 17 });
                             ViewPU.create(componentCall);
                             let paramsLambda = () => {
                                 return {
@@ -475,25 +490,6 @@ class Dashboard extends ViewPU {
         Column.pop();
         Column.pop();
         Scroll.pop();
-        {
-            this.observeComponentCreation2((elmtId, isInitialRender) => {
-                if (isInitialRender) {
-                    let componentCall = new BottomNav(this, { active: ROUTE_DASHBOARD }, undefined, elmtId, () => { }, { page: "entry/src/main/ets/pages/Dashboard.ets", line: 131, col: 7 });
-                    ViewPU.create(componentCall);
-                    let paramsLambda = () => {
-                        return {
-                            active: ROUTE_DASHBOARD
-                        };
-                    };
-                    componentCall.paramsGenerator_ = paramsLambda;
-                }
-                else {
-                    this.updateStateVarsOfChildByElmtId(elmtId, {
-                        active: ROUTE_DASHBOARD
-                    });
-                }
-            }, { name: "BottomNav" });
-        }
         Column.pop();
     }
     rerender() {
@@ -501,8 +497,4 @@ class Dashboard extends ViewPU {
     }
     public __resetStateVarsOnReuse__Internal(params: Object): void {
     }
-    static getEntryName(): string {
-        return "Dashboard";
-    }
 }
-registerNamedRoute(() => new Dashboard(undefined, {}), "", { bundleName: "com.drafftink.homework", moduleName: "entry", pagePath: "pages/Dashboard", pageFullPath: "entry/src/main/ets/pages/Dashboard", integratedHsp: "false", moduleType: "followWithHap" });

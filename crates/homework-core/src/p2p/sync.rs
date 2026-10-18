@@ -252,6 +252,9 @@ pub struct P2pSync {
     subject: String,
     /// 本机 PeerId：读远端投影时要排除自己发的事件，避免同一笔成绩被算两遍。
     peer_id: String,
+    /// 本地事件 → seq 日志的落库通道：publish_dual_channel 同步投递（不阻塞广播），
+    /// 由独立 drain 任务串行 INSERT，保证 FIFO → AUTOINCREMENT seq 与发布顺序一致。
+    event_log_tx: tokio::sync::mpsc::Sender<SignedEvent>,
 }
 
 impl P2pSync {
@@ -262,8 +265,14 @@ impl P2pSync {
         data_dir: std::path::PathBuf,
         display_name: String,
         subject: String,
+        teacher_id: i32,
     ) -> Self {
         let peer_id = node.peer_id().to_string();
+        // seq 日志落库通道：容量足够大（教师常规发布量远小于此），满则丢弃并告警，
+        // 绝不阻塞广播主路径（数据已在本机库，断网也能重算预警）。
+        let (event_log_tx, event_log_rx) = tokio::sync::mpsc::channel::<SignedEvent>(1024);
+        let drain_pool = pool.clone();
+        tokio::spawn(drain_event_log(drain_pool, teacher_id, event_log_rx));
         Self {
             pool,
             node,
@@ -274,6 +283,7 @@ impl P2pSync {
             sent_count: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             subject,
             peer_id,
+            event_log_tx,
         }
     }
 
@@ -410,6 +420,11 @@ impl P2pSync {
     fn publish_dual_channel(&self, class_key: &str, payload: EventPayload) -> Result<()> {
         // 本地签名（与 hub-p2p runner 用同一把身份密钥，author = 本机 PeerId）。
         let ev = self.identity.sign_event(payload)?;
+        // 落 seq 日志（手机增量拉取的源）：同步、非阻塞投递；drain 任务串行 INSERT
+        // 保证 FIFO → AUTOINCREMENT seq 与发布顺序一致。满则告警丢弃（绝不阻塞广播）。
+        if self.event_log_tx.try_send(ev.clone()).is_err() {
+            tracing::warn!("seq 日志通道已满，本地事件未能入日志（手机拉取可能缺此条）");
+        }
         // 通道 B：先落离线包（广播失败时数据也已经"寄出"了）。
         match crate::p2p::outbox::export_event(
             &self.data_dir,
@@ -748,6 +763,42 @@ pub async fn run_p2p_sync(
         }
     }
     tracing::info!("P2P 接收通道关闭");
+}
+
+/// 把本地发布的 `SignedEvent` 串行落进 `sync_event_log`。
+///
+/// 单消费者、FIFO：发布方在 `publish_dual_channel` 里 `try_send` 的顺序即此处接收顺序，
+/// 而 `seq` 是 `AUTOINCREMENT`（INSERT 时赋值），故 seq 顺序 = 发布顺序，手机增量拉取
+/// 才不会出现"先发的事件 seq 反而更大"的乱序。失败只告警（数据已在本机库，不算致命）。
+async fn drain_event_log(
+    pool: SqlitePool,
+    teacher_id: i32,
+    mut rx: tokio::sync::mpsc::Receiver<SignedEvent>,
+) {
+    while let Some(ev) = rx.recv().await {
+        let json = match serde_json::to_string(&ev) {
+            Ok(j) => j,
+            Err(e) => {
+                tracing::warn!(event = %ev.event_id, "序列化本地事件失败：{e}");
+                continue;
+            }
+        };
+        if let Err(e) = sqlx::query(
+            "INSERT OR IGNORE INTO sync_event_log \
+             (teacher_id, event_id, payload_json, author, ts) \
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(teacher_id)
+        .bind(ev.event_id.to_string())
+        .bind(json)
+        .bind(&ev.author)
+        .bind(ev.timestamp.to_rfc3339())
+        .execute(&pool)
+        .await
+        {
+            tracing::warn!(event = %ev.event_id, "本地事件落 seq 日志失败：{e:#}");
+        }
+    }
 }
 
 #[cfg(test)]

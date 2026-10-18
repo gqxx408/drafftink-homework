@@ -1,0 +1,47 @@
+# deny.toml —— 依赖红线声明（cargo-deny 可用时生效）
+#
+# ⚠️ 重要：cargo-deny 的 `[bans]` 是 **workspace 全局** 的，无法只针对单个 crate。
+# 而 `sqlx`（hub-core 合法使用）、`rusqlite`（homework-storage-sqlite 合法使用）
+# 在本仓库其它 crate 里有正当用途，因此这里**不能**用全局 `deny` 把它们禁掉，
+# 否则在仓库根跑 `cargo deny` 会误伤整个 workspace。
+#
+# 真正的「homework-sync 不得链 sqlx / libp2p 网络栈 / SQLite C driver」红线，
+# 由仓库根 `scripts/check-sync-deps.sh` 以 `cargo tree -p homework-sync` **按 crate 作用域**
+# 强制（离线、无需 cargo-deny）。本文件提供「若日后启用 cargo-deny」的声明式补充：
+#
+#   运行（已按 crate 作用域隔离，不会误伤 hub-core / homework-storage-sqlite）：
+#     cargo deny --manifest-path crates/homework-sync/Cargo.toml check bans
+#
+# 离线环境不拉取 advisory 数据库，避免无网络时误报阻断。
+
+[advisories]
+db-path = "target/advisories"
+db-urls = []
+yanked = "deny"
+ignore = []
+
+[licenses]
+# 仅做记录，不强制；本仓库以 MIT 为主。
+unlicensed = "allow"
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-DFS-2016", "Zlib"]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+
+# —— homework-sync 作用域内严禁的 crate（经 --manifest-path 隔离后生效）——
+# 注意：`libp2p-identity` 不在此列——它是纯 Rust 的 Ed25519 密钥 + PeerId 加密原语，
+# SignedEvent 的签名/验签与 to_peer_id() 必须用它，且不含任何网络栈 / C 代码。
+#
+# 若改为全局启用，必须把上方说明的「按 --manifest-path 作用域」维持住，
+# 否则 hub-core（sqlx）与 homework-storage-sqlite（rusqlite）会整片报错。
+deny = [
+    "sqlx",
+    "sqlx-core",
+    "sqlx-sqlite",
+    "libsqlite3-sys",
+    "libsql",
+    "rusqlite",
+    "libp2p",
+]

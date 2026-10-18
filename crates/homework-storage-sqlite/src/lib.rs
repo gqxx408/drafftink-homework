@@ -80,6 +80,9 @@ use homework_ports::snapshot::{
 use homework_ports::writes::{default_submission, merge_deltas, ExistingSubmission, SubmissionDelta};
 use serde::Serialize;
 
+// ── 移动端 TCP 同步适配器：把 fjall 存储接入 homework-sync 的客户端端口 ──
+mod sync_store;
+
 // ── keyspace 名：所有键/值都是 JSON 字符串 ──
 const USERS: &str = "users";
 const CLASSES: &str = "classes";
@@ -91,6 +94,11 @@ const SUBMISSIONS: &str = "submissions";
 const LOCAL_WARNINGS: &str = "local_warnings";
 const TEACHER_COMMENTS: &str = "teacher_comments";
 const P2P_REMOTE_EVENTS: &str = "p2p_remote_events";
+// ── 移动端 TCP 同步用（homework-sync 客户端端口） ──
+// outbox：断网/杀后台不丢数据——本地先落 pending，有连接再重放（规格 §8）。
+const SYNC_OUTBOX: &str = "sync_outbox";
+// inbox：收到服务端增量后原样落库（保真 + 可重处理），键 = event_id。
+const SYNC_INBOX: &str = "sync_inbox";
 const META: &str = "_meta";
 
 /// 全部 keyspace 名（迁移时逐个打开即创建；`table_names()` 的期望全集）。
@@ -105,6 +113,8 @@ const ALL_KEYSPACES: &[&str] = &[
     LOCAL_WARNINGS,
     TEACHER_COMMENTS,
     P2P_REMOTE_EVENTS,
+    SYNC_OUTBOX,
+    SYNC_INBOX,
     META,
 ];
 

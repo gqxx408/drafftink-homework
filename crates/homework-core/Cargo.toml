@@ -83,6 +83,13 @@ if-addrs = "0.15"
 # ── P2P 事件链路溯源 ──
 tracing = "0.1"
 
+# ── 手机↔桌面 TCP 同步服务端端口（EventSource）──
+# homework-sync 是 sqlx-free 的（红线：只依赖 hub-p2p-types + homework-ports +
+# 纯 Rust 加密原语），本 crate 接入它**不会**把 sqlx / libp2p 网络栈拉进手机二进制；
+# 锁死见仓库根 deny.toml + scripts/check-sync-deps.sh。桌面端用它提供的
+# `server::EventSource` 端口，把本机 hw.db 的本地事件经 seq 日志暴露给手机增量拉取。
+homework-sync = { path = "../homework-sync" }
+
 # ── 配置 / 序列化 ──
 serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
@@ -101,3 +108,8 @@ anyhow = "1"
 hub-sdk = { workspace = true }
 # 冒烟/集成测试现场生成「学号/姓名」xlsx 样本
 rust_xlsxwriter = "0.79"
+# 跨 driver 真数据集成测试：桌面端 SqlitePool（sqlx）↔ 手机端 fjall 经真 TCP 闭环。
+# 两个 driver 现在零 C 共存（fjall 纯 Rust、sqlx 仍 SQLite 但无符号冲突），可同进程跑。
+homework-storage-sqlite = { path = "../homework-storage-sqlite" }
+# 真 TCP 传输实现（SyncClient<Transport> 的类型参数）。
+homework-transport-tcp = { path = "../homework-transport-tcp" }

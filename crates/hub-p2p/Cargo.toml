@@ -7,6 +7,8 @@ license = "MIT"
 
 [dependencies]
 hub-core = { workspace = true }
+# 事件类型已拆出（零 sqlx/零 libp2p），hub-p2p 仅 re-export，避免重复定义。
+hub-p2p-types = { workspace = true }
 libp2p = { version = "0.54", features = [
     "tcp", "noise", "yamux",
     "quic",

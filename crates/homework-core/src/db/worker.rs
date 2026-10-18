@@ -119,7 +119,8 @@ async fn handle_command(cmd: DbCommand, tx: &mpsc::Sender<DbEvent>, pool: &Sqlit
         }
 
         DbCommand::AddAssignment { class_id, date, content, exam_type } => {
-            let assignment = add_assignment(pool, class_id, &date, &content, exam_type).await?;
+            // 该命令变体未带学科（旧接口），落空串 = 界面「未填」。
+            let assignment = add_assignment(pool, class_id, &date, "", &content, exam_type).await?;
             send(tx, DbEvent::AssignmentAdded { assignment }).await;
         }
 
@@ -402,10 +403,13 @@ pub(crate) async fn import_students_from_bytes(
 // ===================== 作业 =====================
 
 /// 新增一次作业，并给该班每个学生预插一条「未交 / 无需订正」占位行，返回新作业。
+///
+/// `subject` 为学科展示名（界面用）；传空串表示未填（列默认值语义一致）。
 pub(crate) async fn add_assignment(
     pool: &SqlitePool,
     class_id: i32,
     date: &str,
+    subject: &str,
     content: &str,
     exam_type: ExamType,
 ) -> anyhow::Result<Assignment> {
@@ -414,10 +418,11 @@ pub(crate) async fn add_assignment(
     let mut tx_db = pool.begin().await?;
     sqlx::query(
         "INSERT INTO assignments (class_id, date, subject, title, exam_type)
-         VALUES (?, ?, '', ?, ?)",
+         VALUES (?, ?, ?, ?, ?)",
     )
     .bind(class_id)
     .bind(date)
+    .bind(subject)
     .bind(content)
     .bind(exam_type)
     .execute(&mut *tx_db)
@@ -452,7 +457,7 @@ pub(crate) async fn add_assignment(
     tx_db.commit().await?;
 
     let assignment = sqlx::query_as::<_, Assignment>(
-        "SELECT id, date, title, exam_type FROM assignments WHERE id = ?",
+        "SELECT id, date, subject, title, exam_type FROM assignments WHERE id = ?",
     )
     .bind(new_id)
     .fetch_one(pool)

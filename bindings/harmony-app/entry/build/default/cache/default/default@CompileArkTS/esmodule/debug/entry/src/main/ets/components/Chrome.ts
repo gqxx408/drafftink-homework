@@ -4,6 +4,8 @@ if (!("finalizeConstruction" in ViewPU.prototype)) {
 interface BottomNav_Params {
     active?: string;
     tabs?: NavTab[];
+    /** 选中回调：由父页面切 @State tab，**本组件不跳路由** */
+    onSelect?: (key: string) => void;
 }
 interface TopBar_Params {
     title?: string;
@@ -13,12 +15,7 @@ interface TopBar_Params {
     onBack?: () => void;
 }
 import { Skeleton, Space, TypeScale, Weight, Radius, Level } from "@bundle:com.drafftink.homework/entry/ets/common/Theme";
-import router from "@ohos:router";
-export const ROUTE_DASHBOARD: string = 'pages/Dashboard';
-export const ROUTE_ASSIGNMENT_LIST: string = 'pages/AssignmentList';
-export const ROUTE_ASSIGNMENT_DETAIL: string = 'pages/AssignmentDetail';
-export const ROUTE_STUDENT_DETAIL: string = 'pages/StudentDetail';
-export const ROUTE_ALERTS: string = 'pages/Alerts';
+import { TAB_DASHBOARD, TAB_ASSIGNMENTS, TAB_ALERTS } from "@bundle:com.drafftink.homework/entry/ets/common/Nav";
 /** 底部 Tab 定义 */
 // ⚠️ ArkTS 不支持构造函数的参数属性（`constructor(public x: T)`）
 // ——必须显式声明字段再逐个赋值（arkts-no-ctor-prop-decls）。
@@ -26,12 +23,10 @@ export class NavTab {
     public key: string;
     public icon: string;
     public label: string;
-    public route: string;
-    constructor(key: string, icon: string, label: string, route: string) {
+    constructor(key: string, icon: string, label: string) {
         this.key = key;
         this.icon = icon;
         this.label = label;
-        this.route = route;
     }
 }
 export class TopBar extends ViewPU {
@@ -136,9 +131,8 @@ export class TopBar extends ViewPU {
                             if (this.onBack) {
                                 this.onBack();
                             }
-                            else {
-                                router.back();
-                            }
+                            // 没有 onBack 时不做任何事——调用方应传 pathStack.pop()，
+                            // 这里不再自己 import router（已弃用）
                         });
                     }, Text);
                     Text.pop();
@@ -233,34 +227,41 @@ export class BottomNav extends ViewPU {
             this.paramsGenerator_ = paramsLambda;
         }
         this.__active = new SynchedPropertySimpleOneWayPU(params.active, this, "active");
-        this.tabs = [
-            new NavTab('dashboard', '📊', '概览', ROUTE_DASHBOARD),
-            new NavTab('assignments', '📝', '作业', ROUTE_ASSIGNMENT_LIST),
-            new NavTab('alerts', '⚠️', '预警', ROUTE_ALERTS)
-        ];
+        this.__tabs = new SynchedPropertyObjectOneWayPU(params.tabs, this, "tabs");
+        this.onSelect = undefined;
         this.setInitiallyProvidedValue(params);
         this.finalizeConstruction();
     }
     setInitiallyProvidedValue(params: BottomNav_Params) {
         if (params.active === undefined) {
-            this.__active.set(ROUTE_DASHBOARD);
+            this.__active.set(TAB_DASHBOARD);
         }
-        if (params.tabs !== undefined) {
-            this.tabs = params.tabs;
+        if (params.tabs === undefined) {
+            this.__tabs.set([
+                new NavTab(TAB_DASHBOARD, '📊', '概览'),
+                new NavTab(TAB_ASSIGNMENTS, '📝', '作业'),
+                new NavTab(TAB_ALERTS, '⚠️', '预警')
+            ]);
+        }
+        if (params.onSelect !== undefined) {
+            this.onSelect = params.onSelect;
         }
     }
     updateStateVars(params: BottomNav_Params) {
         this.__active.reset(params.active);
+        this.__tabs.reset(params.tabs);
     }
     purgeVariableDependenciesOnElmtId(rmElmtId) {
         this.__active.purgeDependencyOnElmtId(rmElmtId);
+        this.__tabs.purgeDependencyOnElmtId(rmElmtId);
     }
     aboutToBeDeleted() {
         this.__active.aboutToBeDeleted();
+        this.__tabs.aboutToBeDeleted();
         SubscriberManager.Get().delete(this.id__());
         this.aboutToBeDeletedInternal();
     }
-    /** 当前激活的 route */
+    /** 当前激活的 Tab key */
     private __active: SynchedPropertySimpleOneWayPU<string>;
     get active() {
         return this.__active.get();
@@ -268,7 +269,16 @@ export class BottomNav extends ViewPU {
     set active(newValue: string) {
         this.__active.set(newValue);
     }
-    private tabs: NavTab[];
+    /** Tab 列表（由 Index 提供，避免本组件再写死一份） */
+    private __tabs: SynchedPropertySimpleOneWayPU<NavTab[]>;
+    get tabs() {
+        return this.__tabs.get();
+    }
+    set tabs(newValue: NavTab[]) {
+        this.__tabs.set(newValue);
+    }
+    /** 选中回调：由父页面切 @State tab，**本组件不跳路由** */
+    private onSelect?: (key: string) => void;
     initialRender() {
         this.observeComponentCreation2((elmtId, isInitialRender) => {
             Row.create();
@@ -286,12 +296,11 @@ export class BottomNav extends ViewPU {
                     Column.padding({ top: Space.S2, bottom: Space.S3 });
                     Column.alignItems(HorizontalAlign.Center);
                     Column.onClick(() => {
-                        if (tab.route !== this.active) {
-                            // 用 replaceUrl 而非 pushUrl：Tab 之间切换不堆栈
-                            router.replaceUrl({ url: tab.route });
+                        if (this.onSelect) {
+                            this.onSelect(tab.key);
                         }
                     });
-                    Column.opacity(tab.route === this.active ? 1.0 : 0.55);
+                    Column.opacity(tab.key === this.active ? 1.0 : 0.55);
                 }, Column);
                 this.observeComponentCreation2((elmtId, isInitialRender) => {
                     Text.create(tab.icon);

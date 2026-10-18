@@ -1,21 +1,23 @@
 if (!("finalizeConstruction" in ViewPU.prototype)) {
     Reflect.set(ViewPU.prototype, "finalizeConstruction", () => { });
 }
-interface Setup_Params {
+interface SetupPage_Params {
+    /** 完成建班 + 导学生后调用；由 Index 负责切 Tab */
+    onDone?: () => void;
     className?: string;
     roster?: string;
     error?: string;
     busy?: boolean;
 }
-import router from "@ohos:router";
 import { Skeleton, Space, Radius, TypeScale, Weight } from "@bundle:com.drafftink.homework/entry/ets/common/Theme";
 import { createClass, importStudents } from "@bundle:com.drafftink.homework/entry/ets/common/Bootstrap";
-class Setup extends ViewPU {
+export class SetupPage extends ViewPU {
     constructor(parent, params, __localStorage, elmtId = -1, paramsLambda = undefined, extraInfo) {
         super(parent, __localStorage, elmtId, extraInfo);
         if (typeof paramsLambda === "function") {
             this.paramsGenerator_ = paramsLambda;
         }
+        this.onDone = undefined;
         this.__className = new ObservedPropertySimplePU('', this, "className");
         this.__roster = new ObservedPropertySimplePU('', this, "roster");
         this.__error = new ObservedPropertySimplePU('', this, "error");
@@ -23,7 +25,10 @@ class Setup extends ViewPU {
         this.setInitiallyProvidedValue(params);
         this.finalizeConstruction();
     }
-    setInitiallyProvidedValue(params: Setup_Params) {
+    setInitiallyProvidedValue(params: SetupPage_Params) {
+        if (params.onDone !== undefined) {
+            this.onDone = params.onDone;
+        }
         if (params.className !== undefined) {
             this.className = params.className;
         }
@@ -37,7 +42,7 @@ class Setup extends ViewPU {
             this.busy = params.busy;
         }
     }
-    updateStateVars(params: Setup_Params) {
+    updateStateVars(params: SetupPage_Params) {
     }
     purgeVariableDependenciesOnElmtId(rmElmtId) {
         this.__className.purgeDependencyOnElmtId(rmElmtId);
@@ -53,6 +58,8 @@ class Setup extends ViewPU {
         SubscriberManager.Get().delete(this.id__());
         this.aboutToBeDeletedInternal();
     }
+    /** 完成建班 + 导学生后调用；由 Index 负责切 Tab */
+    private onDone?: () => void;
     private __className: ObservedPropertySimplePU<string>;
     get className() {
         return this.__className.get();
@@ -113,8 +120,10 @@ class Setup extends ViewPU {
                 this.busy = false;
                 return;
             }
-            // 3) 进首页
-            router.replaceUrl({ url: 'pages/Dashboard' });
+            // 3) 通知 Index 切到 Dashboard（本页不自己跳路由）
+            if (this.onDone) {
+                this.onDone();
+            }
         }
         catch (e) {
             // §6：错误信息不含敏感细节；这里原样显示 driver 给的 message
@@ -278,8 +287,4 @@ class Setup extends ViewPU {
     }
     public __resetStateVarsOnReuse__Internal(params: Object): void {
     }
-    static getEntryName(): string {
-        return "Setup";
-    }
 }
-registerNamedRoute(() => new Setup(undefined, {}), "", { bundleName: "com.drafftink.homework", moduleName: "entry", pagePath: "pages/Setup", pageFullPath: "entry/src/main/ets/pages/Setup", integratedHsp: "false", moduleType: "followWithHap" });

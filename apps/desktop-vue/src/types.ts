@@ -17,6 +17,8 @@ export interface AssignmentDto {
   id: number
   date: string
   title: string
+  /** 学科（assignments.subject 列，界面展示用）；空串 = 未填，界面回落到类型标签。 */
+  subject: string
   /** 落库字符串：regular / homework / quiz / mock / midterm / final / competition */
   examType: string
 }
@@ -197,6 +199,21 @@ export interface CorrectionRowDto {
 
 /** 常用科目（管理页下拉；与错题页默认科目「数学」保持一致）。 */
 export const SUBJECTS: string[] = ['数学', '语文', '英语', '物理', '化学', '生物', '历史', '地理']
+
+/** 学科 → 标签配色类（对应 styles.css 的 .subject-*）；未知学科回落中性底色。 */
+export function subjectTagClass(subject: string): string {
+  const map: Record<string, string> = {
+    数学: 'subject-math',
+    语文: 'subject-chinese',
+    英语: 'subject-english',
+    物理: 'subject-physics',
+    化学: 'subject-chemistry',
+    生物: 'subject-biology',
+    历史: 'subject-history',
+    地理: 'subject-geography',
+  }
+  return map[subject] ?? ''
+}
 
 // ── 阶段 1.5：登录 + 写入命令相关类型 ──
 

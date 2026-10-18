@@ -1,0 +1,96 @@
+/*
+ * 同步集成模板（Android / Kotlin）—— 规格 §9.2
+ *
+ * ⚠️ 这是**模板**，文件后缀 `.example` 不会被 Gradle 编译。
+ *    真正接线时：去掉 `.example` → 把 `SyncManager` 接进 android-uniffi 的 `Core`
+ *    门面（在 `bindings/android-uniffi/src/` 加 `mod sync;` 与 `#[uniffi::export]`
+ *    `start_sync` / `stop_sync`），再在本文件引用生成的 `Core` 与回调接口。
+ *
+ * 设计要点（与 Rust `homework_sync::ffi::SyncManager` 对齐）：
+ *  - 网络调用全部异步，不阻塞 UI 线程；UI 只订阅 6 个语义状态。
+ *  - `SyncStatusCallback.on_status` 在 Rust tokio worker 线程触发，**不是**主线程，
+ *    必须切回主线程再刷新 LiveData / State。
+ */
+
+package com.drafftink.sync
+
+import android.os.Handler
+import android.os.Looper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+/**
+ * 同步状态（与 Rust `SyncStatus` 一一对应）。
+ * Rust 侧 `SyncStatus.as_str()` 给出稳定字符串，这里按字符串解析，
+ * 不耦合 Rust 枚举变体名（变体改名不影响移动端）。
+ */
+enum class SyncStatus {
+    IDLE, CONNECTING, CONNECTED, SYNCING, RECONNECTING, ERROR;
+
+    companion object {
+        fun from(s: String): SyncStatus = when (s) {
+            "Idle" -> IDLE
+            "Connecting" -> CONNECTING
+            "Connected" -> CONNECTED
+            "Syncing" -> SYNCING
+            "Reconnecting" -> RECONNECTING
+            else -> ERROR // 含 "Error"
+        }
+    }
+}
+
+/**
+ * 状态回调实现：把 Rust `SyncStatusCallback` 桥接到主线程。
+ *
+ * `SyncStatusCallback` 是 UniFFI 生成的 `callback_interface`（参数即 Rust 的
+ * `SyncStatus`：变体名 + 可选 reason 字符串）。生成的接口方法名由宏决定，
+ * 这里以 `onStatus(status: String, reason: String?)` 示意——以实际生成的
+ * `index.kt` / `Core.kt` 为准。
+ */
+class SyncStatusCallbackImpl(
+    private val onUpdate: (SyncStatus, String?) -> Unit
+) : SyncStatusCallback { // ← 替换为 UniFFI 实际生成的回调接口名
+
+    private val main = Handler(Looper.getMainLooper())
+
+    override fun onStatus(status: String, reason: String?) {
+        val s = SyncStatus.from(status)
+        // 切回主线程再刷新 UI（Rust 回调在 worker 线程）
+        main.post { onUpdate(s, reason) }
+    }
+}
+
+/**
+ * 同步仓库（ViewModel / Repository 层）。
+ *
+ * `core` 是 UniFFI 导出的门面（内部持有 `Arc<SyncManager<TcpTransport>>`，
+ * 构造时传入 Android 单例 tokio runtime 的 `Handle`）。
+ */
+class SyncRepository(
+    private val core: Core,                 // ← UniFFI 生成的 Core 门面
+    private val scope: CoroutineScope
+) {
+    private var job: Job? = null
+
+    /**
+     * 启动同步。状态通过回调推给 UI（也可在 Rust 包裹层把回调转成 Kotlin Flow）。
+     *
+     * @param addr   服务器地址，如 "192.168.1.5:49152"
+     * @param onUpdate 主线程回调：(状态, 错误原因?)
+     */
+    fun start(addr: String, onUpdate: (SyncStatus, String?) -> Unit) {
+        val cb = SyncStatusCallbackImpl(onUpdate)
+        job = scope.launch(Dispatchers.IO) {
+            // Rust 包裹层：`start_sync(addr, cb)` → SyncManager::start → spawn client.run()
+            core.startSync(addr, cb)
+        }
+    }
+
+    /** 停止同步（App 进后台 / onDestroy / onCleared 必须调，规格 §9.4）。 */
+    fun stop() {
+        job?.cancel()
+        core.stopSync() // → SyncManager::stop（abort 后台任务 + emit Idle）
+    }
+}

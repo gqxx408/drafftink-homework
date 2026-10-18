@@ -192,6 +192,8 @@ pub struct Assignment {
     pub id: i32,
     pub date: String,
     pub title: String,
+    /// 学科（界面展示用；历史数据/未填为空串，前端按「未填」回落到类型标签）。
+    pub subject: String,
     /// 作业/考试类型：同步成绩到中枢时选择按哪种难度归一化（旧作业默认 Regular）
     pub exam_type: ExamType,
 }

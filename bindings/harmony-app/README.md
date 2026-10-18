@@ -75,20 +75,25 @@ Index (@Entry，唯一)                          ← main_pages.json 里只登�
 
 | 场景 | 写法 |
 |---|---|
-| 推详情页 | `pathStack.pushPathByName('StudentDetail', { studentId })`（`Nav.ets` 的 `pushStudentDetail` 包了一层）|
+| 推详情页 | `pathStack.pushPathByName('StudentDetail', null)`（`Nav.ets` 的 `pushStudentDetail` 包了一层）|
 | 返回 | `pathStack.pop()`（`popPage`）|
 | 切 Tab | 父页面 `Index` 的 `@State tab`，`BottomNav` 只回调不跳路由 |
 | 取入参 | `Nav.ets` 的 `takeAssignmentId(fb)` / `takeStudentId(fb)`，在详情页 `aboutToAppear()` 里取 |
 
-⚠️ **两个 ArkTS 坑**（都实测踩过）：
+⚠️ **四个 ArkTS 坑**（都实测踩过）：
 
 1. **`NavPathStack` / `NavDestination` 不需要 import**——它们是 ArkTS 内置全局类型/组件
    （官方样例都直接 `new NavPathStack()`）。从 `@kit.ArkUI` import 会报
    `has no exported member 'NavPathStack'`。
 2. **入参不走 `NavDestination.onReady(ctx)`**：`ctx.pathInfo.param` 的类型是 `Object`，
    ArkTS 的 `arkts-no-any-unknown` 连「赋值给局部变量」都不允许（错误码 10605008）。
-   改用模块级持有者：push 时先存，页面在 `aboutToAppear()` 里 `takeXxxId()` 取走即清空
-   （NavDestination 页每次入栈都是新实例，aboutToAppear 必然触发，不会漏）。
+3. **`pushPathByName` 的 `param` 传 `null`，不传对象字面量**：param 类型是 `Object`，
+   ArkTS 禁无类型对象字面量（`arkts-no-untyped-obj-literals`）。
+   而且 param 在页面栈里会走**序列化**（class 实例的方法会丢），官方建议
+   「只传 ID、目标页自己查」。⚠️ 别传 `undefined`，要「无参」就传 `null`。
+4. 因此入参统一走 `Nav.ets` 的模块级持有者：push 时先存，页面在 `aboutToAppear()` 里
+   `takeXxxId()` **取走即清空**。NavDestination 页每次入栈都是新实例，
+   aboutToAppear 必然触发，不会漏；取走即清空也避免陈旧值被二次读到。
 
 ```
 HomeworkCore (Rust 判定层, libhomework_harmony_napi.so)

@@ -4,15 +4,19 @@ import { HomeworkCore } from "@app:com.drafftink.homework/entry/homework_harmony
 import { setRepo } from "@bundle:com.drafftink.homework/entry/ets/common/Repo";
 import { FfiRepo } from "@bundle:com.drafftink.homework/entry/ets/common/FfiRepo";
 import { setCore } from "@bundle:com.drafftink.homework/entry/ets/common/Bootstrap";
-import { setClassId } from "@bundle:com.drafftink.homework/entry/ets/common/Session";
 export default class EntryAbility extends UIAbility {
     private core: HomeworkCore | null = null;
     onWindowStageCreate(windowStage: window.WindowStage): void {
         this.bootstrapCore();
-        // 首启路由：库里没有班级 → 先建班导学生；否则直接进首页。
+        // 首启路由（Setup 还是 Dashboard）由 Index 自己判断，这里只负责加载根页。
         // ⚠️ bootstrapCore 必须在 loadContent **之前**，否则首帧拿到 Mock 数据。
-        const firstPage: string = this.hasAnyClass() ? 'pages/Dashboard' : 'pages/Setup';
-        windowStage.loadContent(firstPage);
+        try {
+            windowStage.loadContent('pages/Index');
+        }
+        catch (e) {
+            // ArkTS 严格模式：可能抛异常的函数要显式处理，否则编译期 WARN
+            console.error(`[homework] loadContent 失败：${e}`);
+        }
     }
     onWindowStageDestroy(): void {
         // Core 必须在页面销毁时停任务、清订阅表（提示词 §4：不解绑则 tsfn 持有的
@@ -47,27 +51,5 @@ export default class EntryAbility extends UIAbility {
             // 真机上应接 hilog；这里先 console.error 兜底。
             console.error(`[homework-core] Core 初始化失败，回落 MockRepo: ${e}`);
         }
-    }
-    /**
-     * 库里是否已有班级（决定首启走 Setup 还是 Dashboard）。
-     *
-     * ⚠️ 目前假设「第一个班就是 id=1」：`hasAnyClass()` 只回答有/没有，
-     * 不返回 id。首启只会建一个班，够用；将来要多班，应让 Rust 侧加
-     * `get_classes()` 返回列表，而不是把这里猜得更复杂。
-     */
-    private hasAnyClass(): boolean {
-        if (this.core === null) {
-            return false;
-        }
-        try {
-            if (this.core.hasAnyClass()) {
-                setClassId(1);
-                return true;
-            }
-        }
-        catch (e) {
-            console.error(`[homework-core] 探测班级失败：${e}`);
-        }
-        return false;
     }
 }

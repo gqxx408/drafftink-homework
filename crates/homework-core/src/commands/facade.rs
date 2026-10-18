@@ -136,14 +136,17 @@ pub async fn list_students(pool: &SqlitePool, class_id: i32) -> Result<Vec<Stude
 }
 
 /// 新增一次作业（带 `exam_type`，同步到中枢时按此归一化）；返回新作业（含自增 id）。
+///
+/// `subject` 为学科展示名（`assignments.subject` 列，界面展示用）；空串 = 未填。
 pub async fn add_assignment(
     pool: &SqlitePool,
     class_id: i32,
     date: &str,
+    subject: &str,
     content: &str,
     exam_type: ExamType,
 ) -> Result<Assignment> {
-    worker_add_assignment(pool, class_id, date, content, exam_type).await
+    worker_add_assignment(pool, class_id, date, subject, content, exam_type).await
 }
 
 /// 列出某班全部作业（按日期/自增 id 升序），供只读网格的“成绩矩阵”列头使用。
@@ -684,7 +687,8 @@ mod tests {
         .fetch_one(pool)
         .await
         .unwrap();
-        let assignment_id = add_assignment(pool, class_id, "2026-10-01", "练习一", ExamType::Homework)
+        let assignment_id =
+            add_assignment(pool, class_id, "2026-10-01", "", "练习一", ExamType::Homework)
             .await
             .unwrap()
             .id;
@@ -1105,13 +1109,15 @@ mod tests {
 
         // 三次作业：常规 + 期中(final) + 期末(final)。分数刻意拉开差距。
         // 甲 90/88/86 → 最高；乙 80/78/76 → 中；丙 60/58/56 → 最低。
-        let a_regular = add_assignment(&pool, class_id, "2026-03-01", "平时练习", ExamType::Regular)
+        let a_regular =
+            add_assignment(&pool, class_id, "2026-03-01", "", "平时练习", ExamType::Regular)
+                .await
+                .unwrap();
+        let a_mid = add_assignment(&pool, class_id, "2026-04-20", "", "期中考试", ExamType::Midterm)
             .await
             .unwrap();
-        let a_mid = add_assignment(&pool, class_id, "2026-04-20", "期中考试", ExamType::Midterm)
-            .await
-            .unwrap();
-        let a_final = add_assignment(&pool, class_id, "2026-06-25", "期末考试", ExamType::Final)
+        let a_final =
+            add_assignment(&pool, class_id, "2026-06-25", "", "期末考试", ExamType::Final)
             .await
             .unwrap();
 
