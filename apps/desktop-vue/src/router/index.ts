@@ -4,6 +4,7 @@ import AssignmentListView from '@/views/AssignmentListView.vue'
 import AssignmentDetailView from '@/views/AssignmentDetailView.vue'
 import StudentProfileView from '@/views/StudentProfileView.vue'
 import AlertsView from '@/views/AlertsView.vue'
+import AnalyzerView from '@/views/AnalyzerView.vue'
 import ClassesView from '@/views/ClassesView.vue'
 import GradesView from '@/views/GradesView.vue'
 import MistakeView from '@/views/MistakeView.vue'
@@ -24,6 +25,8 @@ const router = createRouter({
     { path: '/assignments/:id', name: 'assignment-detail', component: AssignmentDetailView },
     { path: '/students/:id', name: 'student-profile', component: StudentProfileView },
     { path: '/alerts', name: 'alerts', component: AlertsView },
+    // 本地成绩分析仪（G9：成绩表 → 单文件 HTML 报告）
+    { path: '/analyzer', name: 'analyzer', component: AnalyzerView },
     // ── 既有功能页（侧边栏「数据分析」组直达）──
     { path: '/classes', name: 'classes', component: ClassesView },
     { path: '/grades', name: 'grades', component: GradesView },

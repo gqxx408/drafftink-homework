@@ -1460,6 +1460,7 @@ dependencies = [
  "base64 0.22.1",
  "bcrypt",
  "chrono",
+ "ga-core",
  "homework-core",
  "hub-core",
  "hub-p2p",
@@ -2093,6 +2094,30 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "ga-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ga-core",
+ "rust_xlsxwriter",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "ga-core"
+version = "0.1.0"
+dependencies = [
+ "calamine",
+ "rust_xlsxwriter",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 1.0.69",
+ "tokio",
 ]
 
 [[package]]

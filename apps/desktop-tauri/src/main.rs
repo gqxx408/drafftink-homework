@@ -829,6 +829,90 @@ async fn export_semester_pdf(
     Ok(Some(path.to_string_lossy().to_string()))
 }
 
+// ─────────────────────────────── 本地成绩分析仪（G9 切片） ───────────────────────────────
+
+/// 本地成绩分析仪：选一份阅卷系统导出的成绩表 → 本地分析 → 另存为**单文件 HTML 报告**。
+///
+/// 文件交互与导入/导出同构（原生对话框、取消 = `None`）。隐私默认最严格：
+/// 不输出全班排名（设计方案 §七），学号不脱敏但报告只留在老师自己选的位置。
+///
+/// 列映射规则：优先用成绩表同目录同名 `.grade.json` 模板（可复现导入）；
+/// 没有则**自动识别**写草稿——答案无法从学生作答里猜出，草稿里用 `?` 占位，
+/// 校验失败时把草稿路径与缺的答案一并告诉老师，补填后重试即可。
+#[tauri::command(rename_all = "camelCase")]
+async fn analyze_grades_to_html(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    // 1) 原生「打开文件」选成绩表（取消 = None）
+    let Some(picked) = DialogExt::dialog(&app)
+        .file()
+        .add_filter("成绩表 Excel", &["xlsx", "xls"])
+        .blocking_pick_file()
+    else {
+        return Ok(None);
+    };
+    let xlsx = picked.into_path().map_err(|e| format!("无法解析所选路径：{e}"))?;
+
+    // 2) 列映射：同名模板优先，否则自动识别写草稿
+    let draft_path = xlsx.with_extension("grade.json");
+    let (spec, is_draft) = if draft_path.exists() {
+        let json =
+            std::fs::read_to_string(&draft_path).map_err(|e| format!("读列映射失败：{e}"))?;
+        (
+            ga_core::ImportSpec::from_json(&json).map_err(|e| format!("列映射解析失败：{e}"))?,
+            false,
+        )
+    } else {
+        let grid = ga_core::import::read_grid_first_sheet(&xlsx).map_err(|e| e.to_string())?;
+        let draft = ga_core::spec::autodetect(&grid).spec;
+        std::fs::write(&draft_path, draft.to_json().map_err(|e| e.to_string())?)
+            .map_err(|e| format!("写草稿失败：{e}"))?;
+        (draft, true)
+    };
+    if let Err(e) = spec.validate() {
+        if is_draft {
+            return Err(format!(
+                "自动识别草稿尚未补齐（{}）。\n{e}\n\
+                 请用文本编辑器打开草稿：把每道客观题的 answer 从 \"?\" 改成正确选项、\
+                 核对各题分值与 full_score，然后重新生成。",
+                draft_path.display()
+            ));
+        }
+        return Err(format!("列映射校验失败：{e}"));
+    }
+
+    // 3) 本地分析（毫秒级，直接算）
+    let data = ga_core::import::read_exam(&xlsx, &spec).map_err(|e| e.to_string())?;
+    let title = xlsx
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    let report = ga_core::AnalysisReport::build(&data, &title, &Default::default())
+        .map_err(|e| e.to_string())?;
+
+    // 4) 原生「另存为」写单文件 HTML（默认进 data/reports/，与 PDF 导出同目录约定）
+    let default_name = default_file_name("成绩分析", &title, "html");
+    let default_dir = state.data_dir.join("reports");
+    let _ = std::fs::create_dir_all(&default_dir);
+    let Some(target) = DialogExt::dialog(&app)
+        .file()
+        .set_file_name(&default_name)
+        .set_directory(&default_dir)
+        .add_filter("HTML 报告", &["html"])
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let path = target
+        .into_path()
+        .map_err(|e| format!("无法解析所选路径：{e}"))?;
+    let privacy = ga_core::PrivacyOptions::default();
+    std::fs::write(&path, ga_core::html::render_html(&report, &privacy))
+        .map_err(|e| format!("保存失败：{e}"))?;
+    Ok(Some(path.to_string_lossy().to_string()))
+}
+
 // ─────────────────────────────── 学期评语（教师寄语） ───────────────────────────────
 
 /// 读一名学生的学期评语（教师寄语）。没写过返回 `null`。
@@ -1266,6 +1350,7 @@ fn main() {
             // 工具：导出 / 备份（备份在 setup 后台循环，无命令）
             export_grades_xlsx,
             export_semester_pdf,
+            analyze_grades_to_html,
             reveal_path,
             // 学期评语（教师寄语，按学生单独写）
             get_teacher_comment,

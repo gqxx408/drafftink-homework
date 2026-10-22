@@ -28,6 +28,7 @@ export {
   getTeacherComment,
   saveTeacherComment,
   getCorrectionSummary,
+  analyzeGradesToHtml,
   ackWarning,
   p2pStatus,
   p2pTrustPeer,

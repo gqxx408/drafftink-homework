@@ -295,6 +295,18 @@ export async function getCorrectionSummary(
   return invoke('get_correction_summary', { classId })
 }
 
+/**
+ * 本地成绩分析仪（G9）：弹原生对话框选阅卷系统导出的成绩表 → 本地分析 →
+ * 原生「另存为」写**单文件 HTML 报告**（自包含、零外链、默认不含全班排名）。
+ *
+ * 取消 = `null`；浏览器预览模式不支持（与导入/导出同一套原生对话框语义）。
+ * 首次使用会自动写出列映射草稿（`.grade.json`），答案需教师在文件里补填。
+ */
+export async function analyzeGradesToHtml(): Promise<string | null> {
+  if (!isTauri) throw new Error('浏览器预览模式不支持成绩分析，请在桌面端使用')
+  return invoke('analyze_grades_to_html')
+}
+
 /** 确认一条本机预警（Open → Acknowledged）。返回是否真的翻了状态。 */
 export async function ackWarning(warningId: string): Promise<boolean> {
   if (!isTauri) return true

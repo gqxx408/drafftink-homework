@@ -1,0 +1,14 @@
+[package]
+name = "ga-cli"
+version.workspace = true
+edition.workspace = true
+description = "本地成绩分析仪命令行：ga analyze <xlsx> / ga template / ga sample"
+
+[dependencies]
+ga-core = { workspace = true }
+anyhow = { workspace = true }
+serde_json = { workspace = true }
+# analyze/curve 的 async 存档调用
+tokio = { version = "1", features = ["rt-multi-thread"] }
+# `ga sample` 在运行时现场生成演示成绩簿（离线缓存已有 0.79）
+rust_xlsxwriter = "0.79"

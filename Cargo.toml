@@ -76,6 +76,8 @@ hub-p2p-types = { path = "crates/hub-p2p-types" }
 # 预警领域层：快照合并 + 唯一判定源。**零 driver 依赖**，
 # 故桌面 sqlx 与移动 rusqlite 这两个互斥 driver 能共用同一份判定逻辑。
 homework-domain = { path = "crates/homework-domain" }
+# 本地成绩分析仪内核（G1–G5 算法 + G6/G7 报告与存档）；桌面端 G9 切片与 ga-cli 共用。
+ga-core = { path = "crates/ga-core" }
 
 # 版本在各成员间本就一致的"无特征分歧"依赖，顺手收拢。
 # 注意：tokio / serde / chrono / sqlx **没有**收拢——它们各成员的 feature

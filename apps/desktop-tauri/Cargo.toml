@@ -28,6 +28,8 @@ tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 # 阶段 0 抽出的 UI 无关内核（所有只读查询的业务逻辑都在 facade 里，本壳是薄封装）。
 homework-core = { workspace = true }
+# 本地成绩分析仪内核（G9 切片：成绩表 → 单文件 HTML 报告；与 ga-cli 共用同一份实现）。
+ga-core = { workspace = true }
 anyhow = { workspace = true }
 # DTO 序列化（模型本身只 derive FromRow，展示契约单独定义于此，避免 blast radius）。
 serde = { version = "1", features = ["derive"] }

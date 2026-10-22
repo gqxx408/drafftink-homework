@@ -36,6 +36,8 @@ const ICONS: Record<string, string> = {
     '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
   target:
     '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  trend:
+    '<polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/>',
 }
 
 const groups: { title: string; items: { to: string; label: string; icon: string; badge?: boolean }[] }[] = [
@@ -51,6 +53,7 @@ const groups: { title: string; items: { to: string; label: string; icon: string;
   {
     title: '数据分析',
     items: [
+      { to: '/analyzer', label: '成绩分析', icon: 'trend' },
       { to: '/grades', label: '成绩矩阵', icon: 'bar' },
       { to: '/mistakes', label: '错题分析', icon: 'pie' },
       { to: '/heatmap', label: '热力图', icon: 'calendar' },

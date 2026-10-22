@@ -1,0 +1,20 @@
+[package]
+name = "ga-core"
+version.workspace = true
+edition.workspace = true
+description = "本地成绩分析仪内核：Excel 导入适配 + 教育测量指标（CTT / 信度 / 干扰项 / 标准分 / S-P 表）"
+
+[dependencies]
+# 读 xlsx/xls/ods/csv。方案原文写 0.26，但离线缓存里只有 0.24（homework-core 同款），API 足够。
+calamine = "0.24"
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# G7 本地存档：sqlx 与桌面端同源（0.7 系），**禁 rusqlite**（libsqlite3-sys 版本互斥红线）。
+sqlx = { version = "0.7", default-features = false, features = ["runtime-tokio", "sqlite"] }
+
+[dev-dependencies]
+# 测试夹具：现场生成样本成绩簿，再经 calamine 读回做 round-trip。
+rust_xlsxwriter = "0.79"
+# store 的 async 测试
+tokio = { version = "1", features = ["macros", "rt"] }
