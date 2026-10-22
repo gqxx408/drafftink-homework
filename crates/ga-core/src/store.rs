@@ -303,6 +303,7 @@ pub async fn save_exam(
 
 /// 成长曲线的一个点。
 #[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GrowthPoint {
     pub exam_name: String,
     /// `YYYY-MM-DD`。

@@ -910,7 +910,127 @@ async fn analyze_grades_to_html(app: tauri::AppHandle, state: State<'_, AppState
     let privacy = ga_core::PrivacyOptions::default();
     std::fs::write(&path, ga_core::html::render_html(&report, &privacy))
         .map_err(|e| format!("保存失败：{e}"))?;
+
+    // 5) 存入分析库（data/analyzer.db）——跨考次追踪的数据源；放在另存为之前，
+    //    存档失败早失败，不留「HTML 已导但曲线缺考次」的暗坑。
+    //    注意：命令本身跑在 tokio 上，直接 await，**不能**再嵌套 block_on。
+    let date = ga_core::store::today_iso();
+    let db_path = state.data_dir.join("analyzer.db");
+    let db_str = db_path.to_string_lossy().to_string();
+    let pool = ga_core::store::open_db(&db_str)
+        .await
+        .map_err(|e| e.to_string())?;
+    ga_core::store::save_exam(&pool, &report, &data, &date)
+        .await
+        .map_err(|e| e.to_string())?;
+
     Ok(Some(path.to_string_lossy().to_string()))
+}
+
+/// 分析库里已存考次（倒序），供「跨考次追踪」面板选择。
+#[tauri::command(rename_all = "camelCase")]
+async fn analyzer_list_exams(state: State<'_, AppState>) -> Result<Vec<AnalyzerExamDto>, String> {
+    use sqlx::Row; // SqliteRow::get 是 trait 方法
+    let pool = open_analyzer_pool(&state).await?;
+    let rows = sqlx::query(
+        "SELECT e.id, e.name, e.exam_date, IFNULL(s.n, 0) AS n
+         FROM exam e LEFT JOIN exam_stat s ON s.exam_id = e.id
+         ORDER BY e.exam_date DESC, e.id DESC",
+    )
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| format!("读考次失败：{e}"))?;
+    Ok(rows
+        .into_iter()
+        .map(|r| AnalyzerExamDto {
+            id: r.get::<i64, _>("id"),
+            name: r.get::<String, _>("name"),
+            date: epoch_to_date_iso(r.get::<Option<i64>, _>("exam_date")),
+            n: r.get::<i64, _>("n"),
+        })
+        .collect())
+}
+
+/// 分析库里出现过的学生（下拉选人用，按 code 排序）。
+#[tauri::command(rename_all = "camelCase")]
+async fn analyzer_list_students(
+    state: State<'_, AppState>,
+) -> Result<Vec<AnalyzerStudentDto>, String> {
+    use sqlx::Row;
+    let pool = open_analyzer_pool(&state).await?;
+    let rows = sqlx::query(
+        "SELECT code, MAX(name) AS name FROM student GROUP BY code ORDER BY code",
+    )
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| format!("读学生失败：{e}"))?;
+    Ok(rows
+        .into_iter()
+        .map(|r| AnalyzerStudentDto {
+            code: r.get::<String, _>("code"),
+            name: r.get::<Option<String>, _>("name").unwrap_or_default(),
+        })
+        .collect())
+}
+
+/// 某学生的跨考次成长数据 + 现成的 T 分数曲线 SVG（前端 v-html 直接渲染）。
+#[tauri::command(rename_all = "camelCase")]
+async fn analyzer_growth_curve(
+    state: State<'_, AppState>,
+    code: String,
+) -> Result<AnalyzerCurveDto, String> {
+    let pool = open_analyzer_pool(&state).await?;
+    let points = ga_core::store::growth_curve(&pool, &code)
+        .await
+        .map_err(|e| e.to_string())?;
+    let svg = ga_core::svg::growth_curve_svg(&points);
+    Ok(AnalyzerCurveDto { points, svg })
+}
+
+/// 打开（必要时建表）`data/analyzer.db` 连接。调用方都在 tokio async 命令里，直接 await。
+async fn open_analyzer_pool(state: &State<'_, AppState>) -> Result<sqlx::SqlitePool, String> {
+    let db_path = state.data_dir.join("analyzer.db");
+    let db_str = db_path.to_string_lossy().to_string();
+    ga_core::store::open_db(&db_str)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn epoch_to_date_iso(secs: Option<i64>) -> String {
+    // ga_core::store 的换算是私有的；这里用同款 Hinnant 算法的只读副本
+    let Some(secs) = secs else { return "—".into() };
+    let days = secs.div_euclid(86400);
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+#[derive(Serialize)]
+struct AnalyzerExamDto {
+    id: i64,
+    name: String,
+    date: String,
+    n: i64,
+}
+
+#[derive(Serialize)]
+struct AnalyzerStudentDto {
+    code: String,
+    name: String,
+}
+
+#[derive(Serialize)]
+struct AnalyzerCurveDto {
+    points: Vec<ga_core::GrowthPoint>,
+    svg: String,
 }
 
 // ─────────────────────────────── 学期评语（教师寄语） ───────────────────────────────
@@ -1351,6 +1471,9 @@ fn main() {
             export_grades_xlsx,
             export_semester_pdf,
             analyze_grades_to_html,
+            analyzer_list_exams,
+            analyzer_list_students,
+            analyzer_growth_curve,
             reveal_path,
             // 学期评语（教师寄语，按学生单独写）
             get_teacher_comment,

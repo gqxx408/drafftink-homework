@@ -197,6 +197,32 @@ export interface CorrectionRowDto {
   reCorrect: number
 }
 
+/** 分析库里已存考次（成绩分析·跨考次追踪）。 */
+export interface AnalyzerExamDto {
+  id: number
+  name: string
+  date: string
+  n: number
+}
+
+export interface AnalyzerStudentDto {
+  code: string
+  name: string
+}
+
+export interface GrowthPointDto {
+  examName: string
+  date: string
+  total: number
+  tScore: number | null
+  percentile: number | null
+}
+
+export interface AnalyzerCurveDto {
+  points: GrowthPointDto[]
+  svg: string
+}
+
 /** 常用科目（管理页下拉；与错题页默认科目「数学」保持一致）。 */
 export const SUBJECTS: string[] = ['数学', '语文', '英语', '物理', '化学', '生物', '历史', '地理']
 

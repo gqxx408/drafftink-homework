@@ -24,6 +24,9 @@ import type {
   CorrectionRowDto,
   P2pStatusDto,
   TeacherCommentDto,
+  AnalyzerExamDto,
+  AnalyzerStudentDto,
+  AnalyzerCurveDto,
 } from '@/types'
 
 // ── 鉴权 ──
@@ -305,6 +308,24 @@ export async function getCorrectionSummary(
 export async function analyzeGradesToHtml(): Promise<string | null> {
   if (!isTauri) throw new Error('浏览器预览模式不支持成绩分析，请在桌面端使用')
   return invoke('analyze_grades_to_html')
+}
+
+/** 分析库里已存考次（日期倒序）。 */
+export async function analyzerListExams(): Promise<AnalyzerExamDto[]> {
+  if (!isTauri) throw new Error('浏览器预览模式不支持成绩分析，请在桌面端使用')
+  return invoke('analyzer_list_exams')
+}
+
+/** 分析库里出现过的学生（选人下拉）。 */
+export async function analyzerListStudents(): Promise<AnalyzerStudentDto[]> {
+  if (!isTauri) throw new Error('浏览器预览模式不支持成绩分析，请在桌面端使用')
+  return invoke('analyzer_list_students')
+}
+
+/** 某学生的跨考次成长数据 + T 分数曲线 SVG（后端生成，前端 v-html 渲染）。 */
+export async function analyzerGrowthCurve(code: string): Promise<AnalyzerCurveDto> {
+  if (!isTauri) throw new Error('浏览器预览模式不支持成绩分析，请在桌面端使用')
+  return invoke('analyzer_growth_curve', { code })
 }
 
 /** 确认一条本机预警（Open → Acknowledged）。返回是否真的翻了状态。 */
