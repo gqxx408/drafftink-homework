@@ -1,0 +1,11 @@
+[package]
+name = "itembank-cli"
+version.workspace = true
+edition.workspace = true
+description = "本地题库命令行：ib add/search/list/compose/paper/sync-ctt/template"
+
+[dependencies]
+itembank-core = { workspace = true }
+anyhow = { workspace = true }
+serde_json = { workspace = true }
+tokio = { version = "1", features = ["rt-multi-thread"] }

@@ -1,0 +1,18 @@
+[package]
+name = "itembank-core"
+version.workspace = true
+edition.workspace = true
+description = "本地题库内核：录入解析 / SimHash 去重 / CTT 回写闭环 / seed 可复现组卷"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# 与 ga-core / 桌面端同源 sqlx（禁 rusqlite：libsqlite3-sys 版本互斥红线）。
+# FTS5 一期不启用——几百题规模 LIKE 检索毫秒级，够用（方案 §五 B 留待后期）。
+sqlx = { version = "0.7", default-features = false, features = ["runtime-tokio", "sqlite"] }
+# 组卷随机源：StdRng::seed_from_u64，同 seed 完全可复现（方案 §三）。
+rand = { version = "0.8", features = ["std_rng"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
