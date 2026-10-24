@@ -9,3 +9,10 @@ itembank-core = { workspace = true }
 anyhow = { workspace = true }
 serde_json = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread"] }
+# PDF 编译（方案 §六 两段式：typst CLI 子进程优先，缺席时库回退；隔离在 pdf.rs 模块）
+typst = "0.15"
+typst-layout = "0.15"
+typst-pdf = "0.15"
+# 内嵌拉丁/数学字体（Libertinus）；中文字体走系统 fontdb
+typst-assets = { version = "0.15", features = ["fonts"] }
+fontdb = "0.23"

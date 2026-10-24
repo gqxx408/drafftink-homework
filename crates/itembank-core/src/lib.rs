@@ -20,6 +20,7 @@ pub mod db;
 pub mod models;
 pub mod parser;
 pub mod simhash;
+pub mod typst;
 
 pub use compose::{compose, cost, item_difficulty, ComposeOutcome, Pick, Spec, TypeQuota};
 pub use ctt_sync::{apply_itemstat, parse_payload, ItemstatPayload, SyncOutcome};
@@ -30,6 +31,7 @@ pub use db::{
 pub use models::{ItemDraft, Knowledge, Paper, PaperItem, Quality, QType};
 pub use parser::{parse_items, ParseReport};
 pub use simhash::{hamming, simhash64};
+pub use typst::{render_typst, PaperOptions};
 
 /// 统一错误。
 #[derive(Debug, thiserror::Error)]

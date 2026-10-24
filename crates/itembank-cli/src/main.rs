@@ -17,6 +17,8 @@ use std::path::PathBuf;
 use anyhow::{bail, Context, Result};
 use itembank_core::{compose, Spec};
 
+mod pdf;
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("错误：{e:#}");
@@ -35,6 +37,8 @@ fn run() -> Result<()> {
         Some("list") => cmd_list(&rt, &args[1..]),
         Some("compose") => cmd_compose(&rt, &args[1..]),
         Some("paper") => cmd_paper(&rt, &args[1..]),
+        Some("render") => cmd_render(&rt, &args[1..]),
+        Some("compile") => cmd_compile(&args[1..]),
         Some("sync-ctt") => cmd_sync_ctt(&rt, &args[1..]),
         Some("template") => {
             println!("{}", TEMPLATE);
@@ -60,6 +64,8 @@ fn print_usage() {
          ib list  --db <库> [--subject 数学]           列题\n\
          ib compose --db <库> --spec 组卷.json --seed 42 [--title 标题]\n\
          ib paper <纸卷id> --db <库>                   打印试卷\n\
+         ib render <纸卷id> --db <库> [--pdf]          排版出 .typ / PDF（S2）\n\
+         ib compile <file.typ> [--out <pdf>]          编译手改过的 .typ\n\
          ib sync-ctt <itemstat.json> --db <库> [--subject 数学]   CTT 回写（G8 闭环）\n\
          ib template                                   录入格式与组卷 spec 示例\n\
          \n\
@@ -76,6 +82,11 @@ fn need_db(args: &[String]) -> Result<String> {
         }
     }
     bail!("必须提供 --db <题库>")
+}
+
+/// 取下一个选项值（泛型迭代器：`.iter()` / `.iter().skip(n)` 都能用）。
+fn next_arg<'a, I: Iterator<Item = &'a String>>(it: &mut I) -> Result<String> {
+    it.next().cloned().context("选项缺参数")
 }
 
 // ───────────────────────────── add ─────────────────────────────
@@ -285,6 +296,89 @@ fn cmd_paper(rt: &tokio::runtime::Runtime, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+// ───────────────────────────── render（S2 排版） ─────────────────────────────
+
+/// `ib render <纸卷id> --db <库> [--out-dir 目录] [--pdf] [--no-answers]`
+/// `           [--school 校名] [--title 考试名] [--subject 科目] [--duration "90 分钟"]`
+///
+/// 生成 `paper-<id>.typ`（密封线/选项对齐/答题区/页眉页脚全在模板函数里）；
+/// `--pdf` 时两段式编译：先 `typst` CLI 子进程，缺席则内置 typst 库回退。
+fn cmd_render(rt: &tokio::runtime::Runtime, args: &[String]) -> Result<()> {
+    let id: i64 = args.first().context("用法：ib render <纸卷id> --db <库> [--pdf]")?.parse()?;
+    let db = need_db(args)?;
+    let mut out_dir = PathBuf::from(".");
+    let mut want_pdf = false;
+    let mut opts = itembank_core::PaperOptions::default();
+    let mut it = args.iter().skip(1);
+    while let Some(f) = it.next() {
+        match f.as_str() {
+            "--db" => {
+                it.next().context("--db 缺参数")?;
+            }
+            "--out-dir" => out_dir = PathBuf::from(next_arg(&mut it)?),
+            "--pdf" => want_pdf = true,
+            "--no-answers" => opts.with_answers = false,
+            "--school" => opts.school = next_arg(&mut it)?,
+            "--title" => opts.exam_title = next_arg(&mut it)?,
+            "--subject" => opts.subject = next_arg(&mut it)?,
+            "--duration" => opts.duration_text = next_arg(&mut it)?,
+            other => bail!("未知选项 {other}"),
+        }
+    }
+
+    let (paper, items) = rt.block_on(async {
+        let pool = itembank_core::open_db(&db).await?;
+        itembank_core::get_paper(&pool, id).await
+    })?;
+    if opts.exam_title == "阶段测试" {
+        opts.exam_title = paper.title.clone();
+    }
+    if opts.subject.is_empty() {
+        opts.subject = paper.subject.clone();
+    }
+
+    let rows: Vec<(itembank_core::DbItem, f32, String)> = items;
+    let src = itembank_core::render_typst(&rows, paper.total_score, &opts);
+
+    std::fs::create_dir_all(&out_dir).ok();
+    let typ_path = out_dir.join(format!("paper-{id}.typ"));
+    std::fs::write(&typ_path, &src).with_context(|| format!("写 {} 失败", typ_path.display()))?;
+    println!("已生成 Typst 源：{}", typ_path.display());
+
+    if want_pdf {
+        let pdf_path = out_dir.join(format!("paper-{id}.pdf"));
+        let backend = pdf::compile_pdf(&typ_path, &pdf_path)?;
+        println!("✓ 已出 PDF：{}（编译后端：{}）", pdf_path.display(), backend.as_str());
+    } else {
+        println!("（加 --pdf 即出 PDF；或安装 typst CLI 后自行 `typst compile {}`）", typ_path.display());
+    }
+    Ok(())
+}
+
+// ───────────────────────────── compile（手改 .typ 后再编译） ─────────────────────────────
+
+/// `ib compile <file.typ> [--out <pdf>]`——直接编译一个 .typ 源。
+///
+/// 方案 §六：出错时能直接看 .typ 源文件排查。这个命令让「改源 → 重编译」
+/// 不必重跑组卷，也不用重建二进制。
+fn cmd_compile(args: &[String]) -> Result<()> {
+    let typ_path = PathBuf::from(
+        args.first()
+            .context("用法：ib compile <file.typ> [--out <pdf>]")?,
+    );
+    let mut out = typ_path.with_extension("pdf");
+    let mut it = args.iter().skip(1);
+    while let Some(f) = it.next() {
+        match f.as_str() {
+            "--out" => out = PathBuf::from(next_arg(&mut it)?),
+            other => bail!("未知选项 {other}"),
+        }
+    }
+    let backend = pdf::compile_pdf(&typ_path, &out)?;
+    println!("✓ 已出 PDF：{}（编译后端：{}）", out.display(), backend.as_str());
+    Ok(())
+}
+
 // ───────────────────────────── sync-ctt ─────────────────────────────
 
 fn cmd_sync_ctt(rt: &tokio::runtime::Runtime, args: &[String]) -> Result<()> {
@@ -376,4 +470,13 @@ A. -1   B. 0   C. 1   D. 3
 
   负区分度题自动 quality=deprecated（复核答案前先冻结）；
   无效干扰项自动生成改写提示清单；n<30 的指标不回写（可信度门槛）。
+
+━━━ S2 排版出卷（ib render）━━━
+
+  ib render 1 --db itembank.db --pdf --school "实验中学" --title "阶段测" --subject 数学
+
+  产出 paper-1.typ（可手工改）与 paper-1.pdf（密封线/选项对齐/答题框/页眉页码）。
+  编译优先用 typst CLI 子进程；没装 CLI 时自动用内置 typst 库。
+  手改完 .typ 再编译：ib compile paper-1.typ
+  注意：Typst 不支持网络图片——题目配图必须先落到本地再引用。
 "#;
