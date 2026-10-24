@@ -17,6 +17,7 @@
 pub mod compose;
 pub mod ctt_sync;
 pub mod db;
+pub mod docx;
 pub mod models;
 pub mod parser;
 pub mod simhash;
@@ -28,6 +29,7 @@ pub use db::{
     add_item, find_similar, get_items, get_paper, init_db, list_items, mark_used, open_db,
     open_db_memory, save_paper, search_items, DbItem, DupWarning, NewPaper,
 };
+pub use docx::render_docx;
 pub use models::{ItemDraft, Knowledge, Paper, PaperItem, Quality, QType};
 pub use parser::{parse_items, ParseReport};
 pub use simhash::{hamming, simhash64};

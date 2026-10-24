@@ -13,6 +13,8 @@ thiserror = { workspace = true }
 sqlx = { version = "0.7", default-features = false, features = ["runtime-tokio", "sqlite"] }
 # 组卷随机源：StdRng::seed_from_u64，同 seed 完全可复现（方案 §三）。
 rand = { version = "0.8", features = ["std_rng"] }
+# S3：Word 导出（学校教务/印刷厂只收 docx——方案 §六「务必额外做」）
+docx-rs = "0.4"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

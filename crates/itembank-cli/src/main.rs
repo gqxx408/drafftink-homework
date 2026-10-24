@@ -298,16 +298,18 @@ fn cmd_paper(rt: &tokio::runtime::Runtime, args: &[String]) -> Result<()> {
 
 // ───────────────────────────── render（S2 排版） ─────────────────────────────
 
-/// `ib render <纸卷id> --db <库> [--out-dir 目录] [--pdf] [--no-answers]`
+/// `ib render <纸卷id> --db <库> [--out-dir 目录] [--pdf] [--docx] [--no-answers]`
 /// `           [--school 校名] [--title 考试名] [--subject 科目] [--duration "90 分钟"]`
 ///
 /// 生成 `paper-<id>.typ`（密封线/选项对齐/答题区/页眉页脚全在模板函数里）；
-/// `--pdf` 时两段式编译：先 `typst` CLI 子进程，缺席则内置 typst 库回退。
+/// `--pdf` 时两段式编译：先 `typst` CLI 子进程，缺席则内置 typst 库回退；
+/// `--docx` 时同构输出 Word（学校教务/印刷厂只收 docx——方案 §六「务必额外做」）。
 fn cmd_render(rt: &tokio::runtime::Runtime, args: &[String]) -> Result<()> {
     let id: i64 = args.first().context("用法：ib render <纸卷id> --db <库> [--pdf]")?.parse()?;
     let db = need_db(args)?;
     let mut out_dir = PathBuf::from(".");
     let mut want_pdf = false;
+    let mut want_docx = false;
     let mut opts = itembank_core::PaperOptions::default();
     let mut it = args.iter().skip(1);
     while let Some(f) = it.next() {
@@ -317,6 +319,7 @@ fn cmd_render(rt: &tokio::runtime::Runtime, args: &[String]) -> Result<()> {
             }
             "--out-dir" => out_dir = PathBuf::from(next_arg(&mut it)?),
             "--pdf" => want_pdf = true,
+            "--docx" => want_docx = true,
             "--no-answers" => opts.with_answers = false,
             "--school" => opts.school = next_arg(&mut it)?,
             "--title" => opts.exam_title = next_arg(&mut it)?,
@@ -349,8 +352,20 @@ fn cmd_render(rt: &tokio::runtime::Runtime, args: &[String]) -> Result<()> {
         let pdf_path = out_dir.join(format!("paper-{id}.pdf"));
         let backend = pdf::compile_pdf(&typ_path, &pdf_path)?;
         println!("✓ 已出 PDF：{}（编译后端：{}）", pdf_path.display(), backend.as_str());
-    } else {
+    } else if !want_docx {
         println!("（加 --pdf 即出 PDF；或安装 typst CLI 后自行 `typst compile {}`）", typ_path.display());
+    }
+
+    if want_docx {
+        let (paper, items) = rt.block_on(async {
+            let pool = itembank_core::open_db(&db).await?;
+            itembank_core::get_paper(&pool, id).await
+        })?;
+        let docx_bytes = itembank_core::render_docx(&items, paper.total_score, &opts)?;
+        let docx_path = out_dir.join(format!("paper-{id}.docx"));
+        std::fs::write(&docx_path, docx_bytes)
+            .with_context(|| format!("写 {} 失败", docx_path.display()))?;
+        println!("✓ 已出 Word：{}（数学为 LaTeX 原文，排版数学见 PDF 版）", docx_path.display());
     }
     Ok(())
 }

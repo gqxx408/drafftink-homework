@@ -251,8 +251,8 @@ fn rewrite_section_title(original: &str, no: usize) -> String {
     format!("{name}、{body}")
 }
 
-/// 浮点格式化（去尾零：4.0 → "4"）。
-fn format_float(x: f32) -> String {
+/// 浮点格式化（去尾零：4.0 → "4"）；docx 模块复用。
+pub fn format_float(x: f32) -> String {
     if x.fract() == 0.0 {
         format!("{}", x as i64)
     } else {
