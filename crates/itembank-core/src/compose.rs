@@ -107,12 +107,13 @@ pub fn cost(picks: &[&DbItem], spec: &Spec, now: i64) -> f64 {
     let mean_d: f32 = picks.iter().map(|i| item_difficulty(i)).sum::<f32>() / picks.len() as f32;
     let d = (mean_d - spec.target_difficulty).powi(2);
 
-    // 知识点分值偏离（归一化到 total_score 量纲）
+    // 知识点分值偏离（归一化到 total_score 量纲；路径前缀匹配——spec 里可写
+    // `代数/函数/二次函数` 全路径，也兼容旧扁平裸名）
     let mut k = 0.0f32;
     for (name, target) in &spec.knowledge_weights {
         let got: f32 = picks
             .iter()
-            .filter(|it| it.knowledge.iter().any(|k| k == name))
+            .filter(|it| it.knowledge_paths.iter().any(|p| kp_matches(p, name)))
             .map(|it| it.score)
             .sum();
         k += (got - target).abs();
@@ -273,10 +274,17 @@ fn knowledge_ok(paper: &[&DbItem], it: &DbItem, max_k: u32) -> bool {
     it.knowledge.iter().all(|k| {
         let n = paper
             .iter()
-            .filter(|p| p.knowledge.iter().any(|pk| pk == k))
+            .filter(|p| p.knowledge_paths.iter().any(|pk| kp_matches(pk, k)))
             .count() as u32;
         n < max_k
     })
+}
+
+/// 知识点匹配：全路径相等/前缀命中（祖先筛选含子树），或叶子裸名相等（兼容旧数据）。
+pub fn kp_matches(path: &str, target: &str) -> bool {
+    path == target
+        || path.starts_with(&format!("{target}/"))
+        || path.rsplit('/').next() == Some(target)
 }
 
 /// 提议一次换题：卷内非必选的随机一格 ↔ 池内同题型随机一题。
@@ -336,6 +344,7 @@ mod tests {
             quality: "ok".into(),
             simhash: id,
             knowledge: k.iter().map(|s| s.to_string()).collect(),
+            knowledge_paths: vec![],
         }
     }
 

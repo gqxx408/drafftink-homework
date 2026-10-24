@@ -35,6 +35,7 @@ fn run() -> Result<()> {
         Some("add") => cmd_add(&rt, &args[1..]),
         Some("search") => cmd_search(&rt, &args[1..]),
         Some("list") => cmd_list(&rt, &args[1..]),
+        Some("kp") => cmd_kp(&rt, &args[1..]),
         Some("compose") => cmd_compose(&rt, &args[1..]),
         Some("paper") => cmd_paper(&rt, &args[1..]),
         Some("render") => cmd_render(&rt, &args[1..]),
@@ -61,7 +62,9 @@ fn print_usage() {
          \n\
          ib add   <录入.md> --db <库> --subject 数学   批量入库（SimHash 判重告警）\n\
          ib search <关键词> --db <库>                  搜题\n\
-         ib list  --db <库> [--subject 数学]           列题\n\
+         ib list  --db <库> [--subject 数学] [--kp 代数/函数 [--kp-exact]]\n\
+                                                 列题（--kp 默认含子树）\n\
+         ib kp    --db <库> [--subject 数学]     知识树（题数/均区分度）\n\
          ib compose --db <库> --spec 组卷.json --seed 42 [--title 标题]\n\
          ib paper <纸卷id> --db <库>                   打印试卷\n\
          ib render <纸卷id> --db <库> [--pdf]          排版出 .typ / PDF（S2）\n\
@@ -158,17 +161,79 @@ fn cmd_search(rt: &tokio::runtime::Runtime, args: &[String]) -> Result<()> {
 fn cmd_list(rt: &tokio::runtime::Runtime, args: &[String]) -> Result<()> {
     let db = need_db(args)?;
     let mut subject: Option<String> = None;
+    let mut kp: Option<String> = None;
+    let mut kp_exact = false;
     let mut it = args.iter();
     while let Some(f) = it.next() {
         if f == "--subject" {
             subject = Some(it.next().context("--subject 缺参数")?.clone());
+        } else if f == "--kp" {
+            kp = Some(it.next().context("--kp 缺参数")?.clone());
+        } else if f == "--kp-exact" {
+            kp_exact = true;
         }
     }
+    let filter = kp.clone().map(|path| itembank_core::KpFilter {
+        path,
+        recursive: !kp_exact,
+        subject: subject.clone().unwrap_or_default(),
+    });
     let items = rt.block_on(async {
         let pool = itembank_core::open_db(&db).await?;
-        itembank_core::list_items(&pool, subject.as_deref()).await
+        let subj = match subject {
+            Some(s) => Some(s),
+            None => itembank_core::first_subject(&pool).await.ok().flatten(),
+        };
+        itembank_core::list_items(&pool, subj.as_deref(), filter.as_ref()).await
     })?;
+    if let Some(p) = kp.as_ref() {
+        let scope = if kp_exact { "仅本级" } else { "含子树" };
+        println!("知识点 {p}（{scope}）：{} 题", items.len());
+    }
     print_items(&items);
+    Ok(())
+}
+
+/// 打印知识树：缩进 + 子树题数（直接挂靠数）+ 均区分度。
+fn cmd_kp(rt: &tokio::runtime::Runtime, args: &[String]) -> Result<()> {
+    let db = need_db(args)?;
+    let mut subject = String::new();
+    let mut it = args.iter();
+    while let Some(f) = it.next() {
+        if f == "--subject" {
+            subject = it.next().context("--subject 缺参数")?.clone();
+        }
+    }
+    let tree = rt.block_on(async {
+        let pool = itembank_core::open_db(&db).await?;
+        let subj = if subject.is_empty() {
+            itembank_core::first_subject(&pool).await.ok().flatten()
+        } else {
+            Some(subject)
+        };
+        itembank_core::knowledge_tree(&pool, subj.as_deref()).await
+    })?;
+    if tree.is_empty() {
+        println!("（还没有知识点——录入时加【代数/函数/二次函数】这样的层级标签即可自动建树）");
+        return Ok(());
+    }
+    fn walk(node: &itembank_core::KpNode, depth: usize) {
+        let indent = "  ".repeat(depth);
+        let disc = match node.mean_disc {
+            Some(d) => format!(" 均D {d:+.2}"),
+            None => String::new(),
+        };
+        println!(
+            "{indent}{} — {} 题（本级 {}）{disc}  [{}]",
+            node.name, node.total_count, node.own_count, node.path
+        );
+        for c in &node.children {
+            walk(c, depth + 1);
+        }
+    }
+    for n in &tree {
+        walk(n, 0);
+    }
     Ok(())
 }
 
@@ -218,7 +283,7 @@ fn cmd_compose(rt: &tokio::runtime::Runtime, args: &[String]) -> Result<()> {
 
     let (outcome, paper_id) = rt.block_on(async {
         let pool = itembank_core::open_db(&db).await?;
-        let candidates = itembank_core::list_items(&pool, Some(&spec.subject)).await?;
+        let candidates = itembank_core::list_items(&pool, Some(&spec.subject), None).await?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -455,7 +520,8 @@ A. -1   B. 0   C. 1   D. 3
   标签说明：【单选】题型（单选/多选/填空/解答/计算/阅读/判断）
             【难度N】主观难度 1..5（冷启动标定）
             【T1】题号（G8 闭环按它对齐分析仪的 item_stat）
-            其余【】都是知识点（可多个，未建档自动补建）
+            其余【】都是知识点；知识点支持 A/B/C 层级路径：
+            【代数/函数/二次函数】会自动建三级树（未建档自动补建）
   SimHash 自动判重：换数字的同题会告警，由你裁决。
 
 ━━━ 组卷 spec（ib compose --db itembank.db --spec spec.json --seed 42）━━━
@@ -477,6 +543,15 @@ A. -1   B. 0   C. 1   D. 3
 
   同 seed 出同卷（可复现）；换 seed = A/B 平行卷。
   曝光控制：用得越多、越近期用过代价越高，好题不会被用烂。
+
+━━━ S4 知识树与筛选 ━━━
+
+  ib kp --db itembank.db                         知识树（子树题数/均区分度）
+  ib list --kp 代数/函数 --db itembank.db        按知识点选题（默认含子树）
+  ib list --kp 代数/函数 --kp-exact --db …       仅本级
+
+  组卷 spec 的 knowledge_weights 支持路径前缀：["代数/函数", 4.0] 会统计
+  「代数/函数」整棵子树的分值（也兼容旧扁平裸名）。
 
 ━━━ G8 闭环（成绩分析仪 → 题库）━━━
 

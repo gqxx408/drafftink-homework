@@ -41,6 +41,15 @@ pub async fn init_db(pool: &SqlitePool) -> IbResult<()> {
     Ok(())
 }
 
+/// 题库里出现过的第一个学科（CLI 缺省推断用；空库返回 None）。
+pub async fn first_subject(pool: &SqlitePool) -> IbResult<Option<String>> {
+    let row: Option<String> = sqlx::query_scalar("SELECT subject FROM item LIMIT 1")
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| crate::IbError::Db(e.to_string()))?;
+    Ok(row)
+}
+
 /// 题目行（含挂靠的知识点名，列表/检索共用）。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DbItem {
@@ -63,6 +72,8 @@ pub struct DbItem {
     pub quality: String,
     pub simhash: i64,
     pub knowledge: Vec<String>,
+    /// 挂靠知识点的全路径（`代数/函数/二次函数`；含每一级）。
+    pub knowledge_paths: Vec<String>,
 }
 
 /// 入库一道题，返回 (新 id, 疑似重复的既有题)。
@@ -109,19 +120,260 @@ pub async fn add_item(pool: &SqlitePool, draft: &ItemDraft) -> IbResult<(i64, Ve
     .map_err(|e| crate::IbError::Db(e.to_string()))?
     .last_insert_rowid();
 
-    // 知识点自动补建 + 挂靠
-    for name in &draft.knowledge {
-        let kid = ensure_knowledge(pool, &draft.subject, name).await?;
-        sqlx::query(
-            "INSERT OR IGNORE INTO item_knowledge (item_id, knowledge_id, weight) VALUES (?, ?, 1)",
-        )
-        .bind(id)
-        .bind(kid)
-        .execute(pool)
-        .await
-        .map_err(|e| crate::IbError::Db(e.to_string()))?;
+    // 知识点：`A/B/C` 路径逐级补建（幂等：同父同名只建一次）
+    for kp in &draft.knowledge {
+        for leaf in ensure_knowledge_path(pool, &draft.subject, kp).await? {
+            sqlx::query(
+                "INSERT OR IGNORE INTO item_knowledge (item_id, knowledge_id, weight) VALUES (?, ?, 1)",
+            )
+            .bind(id)
+            .bind(leaf)
+            .execute(pool)
+            .await
+            .map_err(|e| crate::IbError::Db(e.to_string()))?;
+        }
     }
     Ok((id, dups))
+}
+
+/// 知识点筛选（路径或裸名；recursive = 含子树）。
+#[derive(Debug, Clone)]
+pub struct KpFilter {
+    pub path: String,
+    pub recursive: bool,
+    /// 学科作用域（树按学科建；空 = 全库）。
+    pub subject: String,
+}
+
+/// `A/B/C` 路径逐级补建，返回**每一级**的 id（题目挂靠到全部层级——
+/// 这样按任意祖先筛选都能命中，树统计也直接）。
+pub async fn ensure_knowledge_path(
+    pool: &SqlitePool,
+    subject: &str,
+    path: &str,
+) -> IbResult<Vec<i64>> {
+    let mut ids = Vec::new();
+    let mut parent: Option<i64> = None;
+    for seg in path.split('/').filter(|s| !s.trim().is_empty()) {
+        let seg = seg.trim();
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM knowledge
+             WHERE subject = ? AND name = ? AND IFNULL(parent_id, 0) = IFNULL(?, 0)",
+        )
+        .bind(subject)
+        .bind(seg)
+        .bind(parent.unwrap_or(0))
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| crate::IbError::Db(e.to_string()))?;
+        let id = match found {
+            Some(id) => id,
+            None => sqlx::query(
+                "INSERT INTO knowledge (parent_id, subject, name) VALUES (?, ?, ?)",
+            )
+            .bind(parent)
+            .bind(subject)
+            .bind(seg)
+            .execute(pool)
+            .await
+            .map_err(|e| crate::IbError::Db(e.to_string()))?
+            .last_insert_rowid(),
+        };
+        ids.push(id);
+        parent = Some(id);
+    }
+    Ok(ids)
+}
+
+/// 知识树节点（含统计：子树题数 + 均区分度）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct KpNode {
+    pub id: i64,
+    pub name: String,
+    /// 全路径（`代数/函数/二次函数`）。
+    pub path: String,
+    /// 直接挂靠本题的题数。
+    pub own_count: i64,
+    /// 子树（含自身）总题数。
+    pub total_count: i64,
+    /// 子树内有区分度数据的题的均区分度（题库健康度一眼看）。
+    pub mean_disc: Option<f32>,
+    pub children: Vec<KpNode>,
+}
+
+/// 取某学科的知识树（深度优先；题数/均 D 走子树聚合）。
+pub async fn knowledge_tree(
+    pool: &SqlitePool,
+    subject: Option<&str>,
+) -> IbResult<Vec<KpNode>> {
+    // 1) 全部节点（subject = None 时跨学科；跨学科重名由 path 展示消歧）
+    let rows = match subject {
+        Some(s) => {
+            sqlx::query("SELECT id, parent_id, name FROM knowledge WHERE subject = ?")
+                .bind(s)
+                .fetch_all(pool)
+                .await
+        }
+        None => {
+            sqlx::query("SELECT id, parent_id, name FROM knowledge")
+                .fetch_all(pool)
+                .await
+        }
+    }
+    .map_err(|e| crate::IbError::Db(e.to_string()))?;
+    struct Raw {
+        id: i64,
+        parent: Option<i64>,
+        name: String,
+    }
+    let nodes: Vec<Raw> = rows
+        .into_iter()
+        .map(|r| Raw {
+            id: r.get("id"),
+            parent: r.get("parent_id"),
+            name: r.get("name"),
+        })
+        .collect();
+    if nodes.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // 2) 每题 → 挂靠的知识点 id 集合（挂靠到每一级；子树统计按去重题集算）
+    let ik = match subject {
+        Some(s) => {
+            sqlx::query(
+                "SELECT ik.knowledge_id AS kid, ik.item_id AS iid, i.disc_ctt AS disc
+                 FROM item_knowledge ik JOIN item i ON i.id = ik.item_id WHERE i.subject = ?",
+            )
+            .bind(s)
+            .fetch_all(pool)
+            .await
+        }
+        None => {
+            sqlx::query(
+                "SELECT ik.knowledge_id AS kid, ik.item_id AS iid, i.disc_ctt AS disc
+                 FROM item_knowledge ik JOIN item i ON i.id = ik.item_id",
+            )
+            .fetch_all(pool)
+            .await
+        }
+    }
+    .map_err(|e| crate::IbError::Db(e.to_string()))?;
+    use std::collections::{HashMap, HashSet};
+    let mut items_by_kid: HashMap<i64, HashSet<i64>> = HashMap::new();
+    let mut disc_of: HashMap<i64, Option<f32>> = HashMap::new();
+    for r in ik {
+        let kid: i64 = r.get("kid");
+        let iid: i64 = r.get("iid");
+        let disc: Option<f32> = r.get("disc");
+        items_by_kid.entry(kid).or_default().insert(iid);
+        disc_of.entry(iid).or_insert(disc);
+    }
+
+    // 3) 自底向上聚合（id 小的先算——父先于子插入；逆序即子先于父）。
+    //    子树题集 = 本级 ∪ 全部子节点题集（去重——一题挂多级只算一次）
+    let mut path_of: HashMap<i64, String> = HashMap::new();
+    let mut subtree_items: HashMap<i64, HashSet<i64>> = HashMap::new();
+    let mut children_of: HashMap<Option<i64>, Vec<i64>> = HashMap::new();
+    let mut order: Vec<i64> = nodes.iter().map(|n| n.id).collect();
+    order.sort_unstable();
+    for n in &nodes {
+        let p = n.parent;
+        let parent_path = p.and_then(|pid| path_of.get(&pid)).cloned().unwrap_or_default();
+        path_of.insert(
+            n.id,
+            if parent_path.is_empty() {
+                n.name.clone()
+            } else {
+                format!("{parent_path}/{}", n.name)
+            },
+        );
+        children_of.entry(p).or_default().push(n.id);
+    }
+    for &id in order.iter().rev() {
+        let mut set: HashSet<i64> = items_by_kid.get(&id).cloned().unwrap_or_default();
+        for cid in children_of.get(&Some(id)).cloned().unwrap_or_default() {
+            if let Some(cset) = subtree_items.get(&cid) {
+                set.extend(cset.iter().copied());
+            }
+        }
+        subtree_items.insert(id, set);
+    }
+
+    // 4) 递归建树（根 = parent 为 NULL 或父不在本学科）
+    fn build(
+        id: i64,
+        nodes: &[Raw],
+        children_of: &HashMap<Option<i64>, Vec<i64>>,
+        path_of: &HashMap<i64, String>,
+        items_by_kid: &HashMap<i64, HashSet<i64>>,
+        subtree_items: &HashMap<i64, HashSet<i64>>,
+        disc_of: &HashMap<i64, Option<f32>>,
+    ) -> KpNode {
+        let raw = nodes.iter().find(|n| n.id == id).expect("node exists");
+        let sub = subtree_items.get(&id);
+        let total_count = sub.map(|s| s.len() as i64).unwrap_or(0);
+        let own_count = items_by_kid.get(&id).map(|s| s.len() as i64).unwrap_or(0);
+        // 均区分度：子树去重题集内，有数据的题各计一次
+        let (sum, n) = sub
+            .map(|s| {
+                s.iter().fold((0.0f64, 0i64), |(acc, cnt), iid| {
+                    match disc_of.get(iid).and_then(|d| *d) {
+                        Some(d) => (acc + d as f64, cnt + 1),
+                        None => (acc, cnt),
+                    }
+                })
+            })
+            .unwrap_or((0.0, 0));
+        KpNode {
+            id,
+            name: raw.name.clone(),
+            path: path_of.get(&id).cloned().unwrap_or_default(),
+            own_count,
+            total_count,
+            mean_disc: if n > 0 {
+                Some((sum / n as f64) as f32)
+            } else {
+                None
+            },
+            children: children_of
+                .get(&Some(id))
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|c| {
+                    build(
+                        c,
+                        nodes,
+                        children_of,
+                        path_of,
+                        items_by_kid,
+                        subtree_items,
+                        disc_of,
+                    )
+                })
+                .collect(),
+        }
+    }
+    let roots: Vec<i64> = nodes
+        .iter()
+        .filter(|n| n.parent.is_none() || !nodes.iter().any(|m| Some(m.id) == n.parent))
+        .map(|n| n.id)
+        .collect();
+    Ok(roots
+        .into_iter()
+        .map(|r| {
+            build(
+                r,
+                &nodes,
+                &children_of,
+                &path_of,
+                &items_by_kid,
+                &subtree_items,
+                &disc_of,
+            )
+        })
+        .collect())
 }
 
 /// 疑似重复告警。
@@ -165,41 +417,88 @@ pub async fn find_similar(
     Ok(out)
 }
 
-/// 知识点不存在则建（录入零阻塞），返回 id。
-async fn ensure_knowledge(pool: &SqlitePool, subject: &str, name: &str) -> IbResult<i64> {
-    let found: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM knowledge WHERE subject = ? AND name = ?",
-    )
-    .bind(subject)
-    .bind(name)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| crate::IbError::Db(e.to_string()))?;
-    if let Some(id) = found {
-        return Ok(id);
-    }
-    let id: i64 = sqlx::query("INSERT INTO knowledge (parent_id, subject, name) VALUES (NULL, ?, ?)")
-        .bind(subject)
-        .bind(name)
-        .execute(pool)
-        .await
-        .map_err(|e| crate::IbError::Db(e.to_string()))?
-        .last_insert_rowid();
-    Ok(id)
-}
+/// 列出题目（可按学科/知识点过滤；知识点默认含子树——见 `KpFilter.recursive`）。
+pub async fn list_items(
+    pool: &SqlitePool,
+    subject: Option<&str>,
+    kp: Option<&KpFilter>,
+) -> IbResult<Vec<DbItem>> {
+    // 知识点筛选：先取该节点的子树 id 集合
+    let kp_ids: Option<Vec<i64>> = match kp {
+        None => None,
+        Some(f) => {
+            let scope = if f.subject.is_empty() {
+                subject
+            } else {
+                Some(f.subject.as_str())
+            };
+            let tree = knowledge_tree(pool, scope).await?;
+            // 找到 path 精确匹配（或叶子名匹配）的节点，取其子树全部 id
+            fn collect(node: &KpNode, out: &mut Vec<i64>) {
+                out.push(node.id);
+                for c in &node.children {
+                    collect(c, out);
+                }
+            }
+            fn find<'a>(nodes: &'a [KpNode], path: &str) -> Option<&'a KpNode> {
+                for n in nodes {
+                    if n.path == path || n.name == path {
+                        return Some(n);
+                    }
+                    if let Some(found) = find(&n.children, path) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            let target = find(&tree, &f.path);
+            let mut ids = Vec::new();
+            if let Some(node) = target {
+                if f.recursive {
+                    collect(node, &mut ids);
+                } else {
+                    ids.push(node.id);
+                }
+            }
+            Some(ids)
+        }
+    };
 
-/// 列出题目（可按学科过滤）。
-pub async fn list_items(pool: &SqlitePool, subject: Option<&str>) -> IbResult<Vec<DbItem>> {
-    let rows = match subject {
-        Some(s) => {
+    let rows = match (subject, kp_ids.as_ref()) {
+        (Some(s), Some(ids)) if !ids.is_empty() => {
+            let ph: Vec<String> = ids.iter().map(|_| "?".to_string()).collect();
+            let sql = format!(
+                "SELECT * FROM item WHERE subject = ? AND id IN
+                 (SELECT item_id FROM item_knowledge WHERE knowledge_id IN ({})) ORDER BY id",
+                ph.join(",")
+            );
+            let mut q = sqlx::query(&sql);
+            q = q.bind(s);
+            for id in ids {
+                q = q.bind(id);
+            }
+            q.fetch_all(pool).await
+        }
+        (Some(s), _) => {
             sqlx::query("SELECT * FROM item WHERE subject = ? ORDER BY id")
                 .bind(s)
                 .fetch_all(pool)
                 .await
         }
-        None => {
-            sqlx::query("SELECT * FROM item ORDER BY id").fetch_all(pool).await
+        (None, Some(ids)) if !ids.is_empty() => {
+            let ph: Vec<String> = ids.iter().map(|_| "?".to_string()).collect();
+            let sql = format!(
+                "SELECT * FROM item WHERE id IN
+                 (SELECT item_id FROM item_knowledge WHERE knowledge_id IN ({})) ORDER BY id",
+                ph.join(",")
+            );
+            let mut q = sqlx::query(&sql);
+            for id in ids {
+                q = q.bind(id);
+            }
+            q.fetch_all(pool).await
         }
+        (None, _) => sqlx::query("SELECT * FROM item ORDER BY id").fetch_all(pool).await,
     }
     .map_err(|e| crate::IbError::Db(e.to_string()))?;
     let mut out = Vec::with_capacity(rows.len());
@@ -248,14 +547,24 @@ async fn row_to_item(pool: &SqlitePool, r: sqlx::sqlite::SqliteRow) -> IbResult<
     let options: Vec<String> = options_json
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
+    // 挂靠知识点的全路径：从根沿 parent_id 逐级拼（挂靠到每一级，题目自带完整路径链）
     let krows = sqlx::query(
-        "SELECT k.name FROM item_knowledge ik JOIN knowledge k ON k.id = ik.knowledge_id
-         WHERE ik.item_id = ? ORDER BY k.id",
+        "SELECT k.id, k.name, k.parent_id FROM item_knowledge ik
+         JOIN knowledge k ON k.id = ik.knowledge_id WHERE ik.item_id = ? ORDER BY k.id",
     )
     .bind(id)
     .fetch_all(pool)
     .await
     .map_err(|e| crate::IbError::Db(e.to_string()))?;
+    let mut knowledge = Vec::new();
+    let mut knowledge_paths = Vec::new();
+    for k in &krows {
+        let kid: i64 = k.get("id");
+        let name: String = k.get("name");
+        let parent: Option<i64> = k.get("parent_id");
+        knowledge.push(name.clone());
+        knowledge_paths.push(knowledge_path_of(pool, kid, name, parent).await?);
+    }
     Ok(DbItem {
         id,
         label: r.get("label"),
@@ -275,8 +584,37 @@ async fn row_to_item(pool: &SqlitePool, r: sqlx::sqlite::SqliteRow) -> IbResult<
         last_used_at: r.get("last_used_at"),
         quality: r.get("quality"),
         simhash: r.get("simhash"),
-        knowledge: krows.into_iter().map(|k| k.get::<String, _>("name")).collect(),
+        knowledge,
+        knowledge_paths,
     })
+}
+
+/// 单个知识点节点的全路径（沿 parent_id 上溯；kid 仅供调用方对齐语义，不参与计算）。
+#[allow(clippy::unused_async)] // 保持与调用点一致的异步签名（未来可能查库）
+async fn knowledge_path_of(
+    pool: &SqlitePool,
+    _kid: i64,
+    name: String,
+    parent: Option<i64>,
+) -> IbResult<String> {
+    let mut segs = vec![name];
+    let mut cur = parent;
+    while let Some(pid) = cur {
+        let row = sqlx::query("SELECT name, parent_id FROM knowledge WHERE id = ?")
+            .bind(pid)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| crate::IbError::Db(e.to_string()))?;
+        match row {
+            Some(r) => {
+                segs.push(r.get::<String, _>("name"));
+                cur = r.get("parent_id");
+            }
+            None => break,
+        }
+    }
+    segs.reverse();
+    Ok(segs.join("/"))
 }
 
 /// 试卷元信息（`save_paper` 的入参包，避免八连参）。
@@ -401,6 +739,86 @@ mod tests {
             time_sec: 60,
             score: 2.0,
         }
+    }
+
+    #[tokio::test]
+    async fn knowledge_tree_and_kp_filter() {
+        let pool = open_db_memory().await.unwrap();
+        let mut d = draft("T1", "集合与函数综合测试题甲");
+        d.knowledge = vec!["代数/函数/二次函数".into()];
+        add_item(&pool, &d).await.unwrap();
+        let mut d = draft("T2", "集合与函数综合测试题乙");
+        d.knowledge = vec!["代数/函数".into()];
+        add_item(&pool, &d).await.unwrap();
+
+        // 树：代数 → 函数 → 二次函数；子树题数
+        let tree = knowledge_tree(&pool, Some("数学")).await.unwrap();
+        assert_eq!(tree.len(), 1, "只有一个根");
+        assert_eq!(tree[0].name, "代数");
+        assert_eq!(tree[0].total_count, 2, "代数子树 2 题");
+        assert_eq!(tree[0].children.len(), 1);
+        let func = &tree[0].children[0];
+        assert_eq!(func.name, "函数");
+        assert_eq!(func.own_count, 2, "函数本级挂 2 题（挂靠每一级语义）");
+        assert_eq!(func.children.len(), 1);
+        assert_eq!(func.children[0].path, "代数/函数/二次函数");
+
+        // 递归筛选：代数/函数 → 2 题；仅本级 → 2 题（挂靠每一级：T1/T2 都挂在「函数」上）
+        let all = list_items(
+            &pool,
+            None,
+            Some(&KpFilter {
+                path: "代数/函数".into(),
+                recursive: true,
+                subject: "数学".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(all.len(), 2);
+        let exact = list_items(
+            &pool,
+            None,
+            Some(&KpFilter {
+                path: "代数/函数".into(),
+                recursive: false,
+                subject: "数学".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(exact.len(), 2, "仅本级 = 挂在该节点上的题（挂靠每一级语义）");
+        // 叶子仅本级 → 只有 T1
+        let leaf_exact = list_items(
+            &pool,
+            None,
+            Some(&KpFilter {
+                path: "代数/函数/二次函数".into(),
+                recursive: false,
+                subject: "数学".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(leaf_exact.len(), 1);
+        // 裸名兼容（旧扁平数据录入的题）
+        let by_name = list_items(
+            &pool,
+            None,
+            Some(&KpFilter {
+                path: "二次函数".into(),
+                recursive: true,
+                subject: "数学".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(by_name.len(), 1);
+        // 路径也写进 DbItem（组卷权重前缀匹配用；挂靠每一级 → 含每一级路径）
+        assert!(all[1]
+            .knowledge_paths
+            .iter()
+            .any(|p| p == "代数/函数"));
     }
 
     #[tokio::test]

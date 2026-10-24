@@ -26,8 +26,9 @@ pub mod typst;
 pub use compose::{compose, cost, item_difficulty, ComposeOutcome, Pick, Spec, TypeQuota};
 pub use ctt_sync::{apply_itemstat, parse_payload, ItemstatPayload, SyncOutcome};
 pub use db::{
-    add_item, find_similar, get_items, get_paper, init_db, list_items, mark_used, open_db,
-    open_db_memory, save_paper, search_items, DbItem, DupWarning, NewPaper,
+    add_item, find_similar, first_subject, get_items, get_paper, init_db, knowledge_tree,
+    list_items, mark_used, open_db, open_db_memory, save_paper, search_items, DbItem, DupWarning,
+    KpFilter, KpNode, NewPaper,
 };
 pub use docx::render_docx;
 pub use models::{ItemDraft, Knowledge, Paper, PaperItem, Quality, QType};

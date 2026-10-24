@@ -503,6 +503,7 @@ mod tests {
             quality: "ok".into(),
             simhash: 0,
             knowledge: vec![],
+            knowledge_paths: vec![],
         };
         let items = [(item, 2.0, "single".to_string())];
         let src = render_typst(&items, 2.0, &PaperOptions::default());

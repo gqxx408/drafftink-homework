@@ -266,6 +266,7 @@ mod tests {
             quality: "ok".into(),
             simhash: 0,
             knowledge: vec![],
+            knowledge_paths: vec![],
         }
     }
 
