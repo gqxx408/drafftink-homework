@@ -4,7 +4,7 @@
   "description": "drafftink monorepo 便捷脚本（非 npm 工作区）。原生桌面 App = apps/desktop-tauri（Tauri 壳）；Web 前端 = apps/desktop-vue（Vite）。在仓库根跑 `npm run app` 即可打开原生窗口。",
   "scripts": {
     "app": "cd apps/desktop-tauri && node ../desktop-vue/node_modules/@tauri-apps/cli/tauri.js dev",
-    "app:build": "cd apps/desktop-tauri && node ../desktop-vue/node_modules/@tauri-apps/cli/tauri.js build",
+    "app:build": "npm run web:build && cd apps/desktop-tauri && node ../desktop-vue/node_modules/@tauri-apps/cli/tauri.js build --config '{\"build\":{\"beforeBuildCommand\":null}}'",
     "web": "npm --prefix apps/desktop-vue run dev",
     "web:build": "npm --prefix apps/desktop-vue run build"
   }

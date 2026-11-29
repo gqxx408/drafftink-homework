@@ -172,6 +172,12 @@ jobs:
         shell: bash
         run: npm ci --prefix apps/desktop-vue
 
+      # 不依赖 Tauri 的 beforeBuildCommand 钩子：实测它的 cwd 与 tauri.conf.json
+      # 所在目录不一致，相对路径会解析到 <repo>/desktop-vue（不存在）。
+      - name: 前端生产构建（vue-tsc + vite）
+        shell: bash
+        run: npm run build --prefix apps/desktop-vue
+
       - name: Tauri release 打包（${{ matrix.bundles }}）
         shell: bash
         working-directory: apps/desktop-tauri
@@ -180,8 +186,9 @@ jobs:
             # ad-hoc 签名：避免 Apple Silicon 上从 GitHub 下载后被判为“已损坏”
             export APPLE_SIGNING_IDENTITY="-"
           fi
-          # tauri build 默认 release；beforeBuildCommand 会自动做 vue-tsc + vite build
+          # tauri build 默认 release；--config 再确认关闭前端钩子（幂等保险）
           node ../desktop-vue/node_modules/@tauri-apps/cli/tauri.js build \
+            --config '{"build":{"beforeBuildCommand":null}}' \
             --bundles "${{ matrix.bundles }}" \
             --ci
 

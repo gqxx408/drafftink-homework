@@ -73,16 +73,22 @@ scripts/                 build-android.sh、verify-android-abi.sh 等验收脚�
 
 ```bash
 npm ci --prefix apps/desktop-vue      # 前端依赖（含 Tauri CLI）
-npm run web                           # 仅前端 dev server，http://localhost:5173
-npm run app                           # Tauri 开发窗口
-npm run app:build                     # release 打包（tauri.conf.json 的 bundle.targets）
+
+# 开发：两个终端分别执行
+npm run web                           # 终端 1：前端 dev server，http://localhost:5173
+npm run app                           # 终端 2：Tauri 开发窗口
+
+# release 打包：脚本先做前端生产构建，再打 Tauri 包
+npm run app:build
 ```
 
-`tauri.conf.json` 的 `beforeDevCommand` / `beforeBuildCommand` 从 `apps/desktop-tauri` 目录执行，因此用 `npm --prefix ../desktop-vue` 指向前端目录；前端产物由 Vite 写入 `apps/desktop-vue/dist`，Tauri 通过 `frontendDist: "../desktop-vue/dist"` 嵌入。若只想打某一种安装包：
+`tauri.conf.json` 的 `beforeDevCommand` / `beforeBuildCommand` 已置为 `null`。实测 Tauri 执行钩子的 cwd 与 `apps/desktop-tauri` 不一致，相对命令被解析到 `<repo>/desktop-vue`（不存在），Windows / Linux / macOS 三个 CI runner 都在这一步报 `ENOENT`。所以前端构建改由显式命令控制：`npm run app:build` 先跑 `vue-tsc + vite build`，再调 Tauri 打包；`npm run web` 单独拉起 dev server。前端产物写入 `apps/desktop-vue/dist`，Tauri 通过 `frontendDist: "../desktop-vue/dist"` 嵌入。若只想打某一种安装包（Git Bash）：
 
 ```bash
+npm run web:build
 cd apps/desktop-tauri
-node ../desktop-vue/node_modules/@tauri-apps/cli/tauri.js build --bundles deb,rpm,appimage
+node ../desktop-vue/node_modules/@tauri-apps/cli/tauri.js build \
+  --config '{"build":{"beforeBuildCommand":null}}' --bundles deb,rpm,appimage
 ```
 
 ### 验证（全部 release 编译）
