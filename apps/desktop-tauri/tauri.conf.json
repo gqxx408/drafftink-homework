@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "com.drafftink.homework",
   "build": {
-    "beforeDevCommand": "npm --prefix desktop-vue run dev",
+    "beforeDevCommand": "npm --prefix ../desktop-vue run dev",
     "devUrl": "http://localhost:5173",
-    "beforeBuildCommand": "npm --prefix desktop-vue run build",
+    "beforeBuildCommand": "npm --prefix ../desktop-vue run build",
     "frontendDist": "../desktop-vue/dist"
   },
   "app": {

@@ -1,0 +1,339 @@
+name: Build & Release
+
+# 触发规则：
+#   push 到 main/master        -> nightly（预发布）
+#   push stable* 标签          -> stable（正式发布）
+#   workflow_dispatch 手动触发  -> 由输入选择通道
+#
+# 版本号 = 通道 + YYMMDD + 当天序号（从 1 开始），例如 nightly-261129-1。
+# 当天序号通过 git ls-remote 读取已有 tag 计算；concurrency 保证同 ref 串行，
+# 避免同一秒多次构建拿到相同序号。
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'stable*'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: '发布通道：nightly（预发布）/ stable（正式）'
+        required: true
+        default: nightly
+        type: choice
+        options:
+          - nightly
+          - stable
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  # ── 1) 计算本次 Release 版本 ─────────────────────────────────────────
+  version:
+    name: 计算版本号
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.calc.outputs.version }}
+      channel: ${{ steps.calc.outputs.channel }}
+      prerelease: ${{ steps.calc.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 计算通道 / 日期 / 当天构建序号
+        id: calc
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHANNEL="nightly"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            CHANNEL="${{ inputs.channel }}"
+          elif [[ "${{ github.ref }}" == refs/tags/stable* ]]; then
+            CHANNEL="stable"
+          fi
+
+          # 日期按北京时间，和团队日常口径一致
+          DATE="$(TZ=Asia/Shanghai date +%y%m%d)"
+          PREFIX="${CHANNEL}-${DATE}-"
+
+          LAST=0
+          while IFS= read -r _ ref; do
+            tag="${ref##*/}"
+            if [[ "$tag" == *'^{}' ]]; then tag="${tag%'^{}'}"; fi
+            n="${tag##*-}"
+            [[ "$n" =~ ^[0-9]+$ ]] || continue
+            if (( 10#$n > LAST )); then LAST=$((10#$n)); fi
+          done < <(git ls-remote --tags origin "refs/tags/${PREFIX}*")
+
+          VERSION="${PREFIX}$((LAST + 1))"
+          if [ "$CHANNEL" = "nightly" ]; then PRE=true; else PRE=false; fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRE" >> "$GITHUB_OUTPUT"
+          echo "Release version: $VERSION"
+
+  # ── 2) 代码验证（全部 release 编译）───────────────────────────────────
+  verify:
+    name: 验证（release）
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: apps/desktop-vue/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            bindings/android-uniffi
+
+      # cargo test/build --workspace 会编译 desktop-tauri，需要 WebKitGTK 开发库
+      - name: Linux 系统依赖（WebKitGTK）
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
+            patchelf xdg-utils file
+
+      - name: 前端类型检查与生产构建
+        run: |
+          npm ci --prefix apps/desktop-vue
+          npm run build --prefix apps/desktop-vue
+
+      - name: Rust workspace 测试（release）
+        run: cargo test --workspace --release
+
+      - name: Rust workspace 编译（release）
+        run: cargo build --workspace --release
+
+      - name: Android UniFFI 绑定测试（release，host target）
+        run: cargo test --release --manifest-path bindings/android-uniffi/Cargo.toml
+
+  # ── 3) 桌面端：Windows / Linux / macOS ────────────────────────────────
+  build-desktop:
+    name: 桌面端 ${{ matrix.os }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bundles: msi,nsis
+            artifact: desktop-windows
+          - os: ubuntu-22.04
+            bundles: deb,rpm,appimage
+            artifact: desktop-linux
+          - os: macos-latest
+            bundles: dmg
+            artifact: desktop-macos
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux 系统依赖（WebKitGTK / 打包工具）
+        if: matrix.os == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
+            patchelf xdg-utils rpm file libfuse2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: apps/desktop-vue/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop-tauri -> target
+
+      - name: 安装前端依赖
+        shell: bash
+        run: npm ci --prefix apps/desktop-vue
+
+      - name: Tauri release 打包（${{ matrix.bundles }}）
+        shell: bash
+        working-directory: apps/desktop-tauri
+        run: |
+          if [ "${{ matrix.os }}" = "macos-latest" ]; then
+            # ad-hoc 签名：避免 Apple Silicon 上从 GitHub 下载后被判为“已损坏”
+            export APPLE_SIGNING_IDENTITY="-"
+          fi
+          # tauri build 默认 release；beforeBuildCommand 会自动做 vue-tsc + vite build
+          node ../desktop-vue/node_modules/@tauri-apps/cli/tauri.js build \
+            --bundles "${{ matrix.bundles }}" \
+            --ci
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            apps/desktop-tauri/target/release/bundle/msi/*.msi
+            apps/desktop-tauri/target/release/bundle/nsis/*.exe
+            apps/desktop-tauri/target/release/bundle/deb/*.deb
+            apps/desktop-tauri/target/release/bundle/rpm/*.rpm
+            apps/desktop-tauri/target/release/bundle/appimage/*.AppImage
+            apps/desktop-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  # ── 4) Android：Rust .so (release) + Kotlin 绑定 + release APK ────────
+  build-android:
+    name: Android（release APK）
+    needs: version
+    runs-on: ubuntu-22.04
+    env:
+      HOMEWORK_STORE_PASSWORD: ${{ secrets.HOMEWORK_STORE_PASSWORD || 'homework2026' }}
+      HOMEWORK_KEY_PASSWORD: ${{ secrets.HOMEWORK_KEY_PASSWORD || 'homework2026' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/android-uniffi
+
+      - name: 安装 Android SDK Platform / NDK
+        shell: bash
+        run: |
+          SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+          "$SDKMGR" --install \
+            "ndk;25.1.8937393" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: 安装 cargo-ndk
+        shell: bash
+        run: cargo install cargo-ndk --locked
+
+      - name: 兼容 ABI 验收脚本里的 Windows 工具链路径
+        shell: bash
+        run: |
+          NDK="$ANDROID_HOME/ndk/25.1.8937393"
+          mkdir -p "$NDK/toolchains/llvm/prebuilt"
+          if [ ! -e "$NDK/toolchains/llvm/prebuilt/windows-x86_64" ]; then
+            ln -s linux-x86_64 "$NDK/toolchains/llvm/prebuilt/windows-x86_64"
+          fi
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+
+      - name: Rust .so + Kotlin 绑定 + ABI 验收（release）
+        shell: bash
+        run: bash scripts/build-android.sh release
+
+      - name: 准备 release 签名密钥
+        shell: bash
+        env:
+          KS_B64: ${{ secrets.HOMEWORK_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          KS=bindings/android/app/homework-release.jks
+          if [ -n "$KS_B64" ]; then
+            printf '%s' "$KS_B64" | base64 -d > "$KS"
+            echo "使用 Secret 中的正式签名密钥"
+          else
+            keytool -genkeypair -keystore "$KS" \
+              -storepass "$HOMEWORK_STORE_PASSWORD" -keypass "$HOMEWORK_KEY_PASSWORD" \
+              -alias homework -keyalg RSA -keysize 2048 -validity 10000 -storetype JKS \
+              -dname "CN=drafftink CI, OU=CI, O=drafftink, L=Unknown, ST=Unknown, C=CN" \
+              > /dev/null 2>&1
+            echo "未配置签名 Secret：使用 CI 临时密钥，仅用于验证，不可用于正式发版"
+          fi
+
+      - name: Gradle release 打包
+        shell: bash
+        run: |
+          chmod +x bindings/android/gradlew
+          cd bindings/android
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: APK 文件名带版本号
+        shell: bash
+        run: |
+          for f in bindings/android/app/build/outputs/apk/release/*.apk; do
+            [ -e "$f" ] || continue
+            mv "$f" "${f%.apk}-${{ needs.version.outputs.version }}.apk"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: bindings/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+  # ── 5) 汇总到同一个 GitHub Release ───────────────────────────────────
+  release:
+    name: 发布 ${{ needs.version.outputs.version }}
+    needs: [version, verify, build-desktop, build-android]
+    if: >-
+      ${{
+        always() &&
+        !contains(needs.*.result, 'failure') &&
+        !contains(needs.*.result, 'cancelled')
+      }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: 生成 SHA256SUMS
+        shell: bash
+        run: |
+          cd artifacts
+          find . -type f -print0 | sort -z | xargs -0 sha256sum > ../SHA256SUMS.txt
+
+      - name: 创建 Release 并上传产物
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.version }}
+          name: ${{ needs.version.outputs.version }}
+          prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          body: |
+            ## drafftink ${{ needs.version.outputs.version }}
+
+            通道：${{ needs.version.outputs.channel }} ｜ 日期（北京时间）：${{ needs.version.outputs.version }}
+
+            安装包内部版本仍为代码中的 0.1.0；本 tag 是发布通道版本号
+            （`通道-YYMMDD-当天第几次构建`）。
+
+            | 平台 | 产物 |
+            | --- | --- |
+            | Windows | `.msi`、NSIS `-setup.exe` |
+            | Linux | `.deb`、`.rpm`、`.AppImage` |
+            | macOS | `.dmg`（ad-hoc 签名） |
+            | Android | `release` 签名 `.apk`（arm64-v8a + x86_64） |
+
+            校验：见 `SHA256SUMS.txt`。
+          files: |
+            artifacts/**/*
+            SHA256SUMS.txt

@@ -1,12 +1,225 @@
+# drafftink 作业管理
+
+本地优先的教师作业与成绩管理工具：在老师自己的电脑上完成建班、导入名单、批改、预警与学期报告；同一 WiFi 下的同事电脑可自动发现并同步，也可以用共享文件夹 / 网盘 / U 盘离线同步。完全单机可用，断网不影响批改。
+
 ## 老师怎么用（3 步）
-1. 下载 hw-tracker.exe，双击打开
-2. 首次启动注册账号（用户名 + 密码 + 显示名）
-3. 建班级 → 导入学生名单(xlsx) → 添加作业 → 批改 → 保存
 
-## 多位老师怎么共享（不用服务器）
-- 连同一个 WiFi，软件会自动发现同事电脑，成绩和预警自动同步
-- 不在同一网络？用"同步文件夹"（共享目录/网盘/U盘）也能同步
-- 完全单机也能用，所有功能都在本地，断网不影响批改
+1. 从 [Releases](../../releases) 下载对应平台安装包：Windows `.msi` 或 NSIS `-setup.exe`，Linux `.deb` / `.rpm` / `.AppImage`，macOS `.dmg`，Android `.apk`。
+2. 安装并打开；首次启动注册账号（用户名 + 密码 + 显示名）。
+3. 建班级 → 导入学生名单（xlsx）→ 添加作业 → 批改 → 保存。
 
-## 数据在哪
-- 所有数据存在软件目录下的 data/ 文件夹，建议定期备份
+### 多位老师怎么共享（不用服务器）
+
+- 连同一个 WiFi，软件会自动发现同事电脑，成绩和预警自动同步（libp2p + gossipsub，Ed25519 信任闸门）。
+- 不在同一网络？用“同步文件夹”（共享目录 / 网盘 / U 盘）也能同步。
+- 完全离线也行：所有功能都在本地，联网只是为了同步。
+
+### 数据在哪
+
+- 桌面端：软件目录下的 `data/`（SQLite 主库 + P2P 事件流水），建议定期备份整个目录。
+- Android：App 私有目录下的 redb 数据库。
+- `identity.key`、`hub_secret`、`*.pem`、`*.key`、`peers.json` 等是身份与密钥文件，**绝不入库、绝不外发**；泄露意味着老师身份可被冒用。
+
+## 功能一览
+
+| 功能 | 说明 |
+| --- | --- |
+| 班级 / 学生 / 作业 | xlsx 名单导入、成绩网格编辑、作业与提交记录 |
+| 预警 | 作业未交 / 成绩异常等预警规则，快照合并后唯一判定 |
+| 错因分析 | BKT-lite 掌握度 + SM-2 复习间隔，知识点树与错因标签 |
+| 可视化 | 班级热力图（ECharts）、成绩分布、学生个人画像 |
+| 学期报告 | 个人版与班级教学质量版，原始分数 + 百分位表述，PDF 经原生“另存为”导出 |
+| 题库 | 录入 / 去重 / CTT 回写 / 组卷（独立 CLI 内核） |
+| 同步 | 局域网 P2P 自动发现 + 文件夹离线导入导出 |
+
+## 技术架构
+
+分层原则：**依赖方向恒为 端口 → 领域 → 内核 → 壳**；跨语言 DTO 收敛在 `homework-ports`，`homework-core` 不依赖任何 FFI，Android 只通过 UniFFI 调用内核。
+
+| 层 | 目录 | 说明 |
+| --- | --- | --- |
+| 端口 / DTO | `crates/homework-ports` | trait 与稳定 DTO，零 I/O |
+| 领域判定 | `crates/homework-domain` | 预警等纯函数，零 driver 依赖 |
+| 桌面内核 | `crates/homework-core` | sqlx + SQLite 门面，Tauri 命令薄封装 |
+| 移动存储 | `crates/homework-storage-sqlite` | 名称是历史遗留，实际为 redb（纯 Rust，零 C） |
+| 同步 | `crates/homework-sync`、`crates/homework-transport-tcp`、`crates/hub-p2p` | 事件签名、溯源 id、libp2p 节点与信任闸门 |
+| 分析 / 题库 | `crates/ga-core`、`crates/itembank-core` | 成绩分析、题库内核（各自带 CLI） |
+| 桌面壳 | `apps/desktop-tauri`、`apps/desktop-vue` | Tauri v2 + Vue 3 / Vite / ECharts / vxe-table |
+| Android | `bindings/android-uniffi`、`bindings/android` | UniFFI 绑定生成 + Kotlin / Compose UI |
+| 鸿蒙（实验） | `bindings/harmony-napi`、`bindings/harmony-app` | napi-ohos，需 OHOS NDK，暂不入 CI |
+
+四个不可妥协的工程约束（改动前先跑对应验证）：
+
+- §4 取消语义：取消不自动传播，需显式 `CancellationToken`。
+- §5 稳定错误码：跨桌面 / Android 的错误码与 DTO 一致。
+- §6 错误信息不含密钥：日志与返回值不得泄露身份文件 / 凭据。
+- §8 双客户端 binding 一致性：桌面与 Android 共用同一份判定逻辑与 DTO。
+
+## 目录速览
+
+```text
+apps/desktop-tauri/      Tauri v2 壳、tauri.conf.json、内核路径集成测试
+apps/desktop-vue/        Vue 3 前端（package-lock.json 在此）
+bindings/android-uniffi/ UniFFI crate（独立 workspace，需两步构建）
+bindings/android/        Gradle 工程（Kotlin / Compose）
+crates/                  内核、端口、领域、同步、分析、题库
+scripts/                 build-android.sh、verify-android-abi.sh 等验收脚本
+.github/workflows/ci.yml 构建与发布流水线
+```
+
+## 本地开发
+
+环境：Rust stable、Node.js 20 LTS + npm、Git。Windows 需 WebView2 Runtime（Win10 1809+ 自带）与 VS C++ 构建工具；Linux 需 `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils` 等；macOS 需 Xcode Command Line Tools。
+
+```bash
+npm ci --prefix apps/desktop-vue      # 前端依赖（含 Tauri CLI）
+npm run web                           # 仅前端 dev server，http://localhost:5173
+npm run app                           # Tauri 开发窗口
+npm run app:build                     # release 打包（tauri.conf.json 的 bundle.targets）
+```
+
+`tauri.conf.json` 的 `beforeDevCommand` / `beforeBuildCommand` 从 `apps/desktop-tauri` 目录执行，因此用 `npm --prefix ../desktop-vue` 指向前端目录；前端产物由 Vite 写入 `apps/desktop-vue/dist`，Tauri 通过 `frontendDist: "../desktop-vue/dist"` 嵌入。若只想打某一种安装包：
+
+```bash
+cd apps/desktop-tauri
+node ../desktop-vue/node_modules/@tauri-apps/cli/tauri.js build --bundles deb,rpm,appimage
+```
+
+### 验证（全部 release 编译）
+
+```bash
+cargo test --workspace --release
+cargo build --workspace --release
+npm run build --prefix apps/desktop-vue          # vue-tsc + vite build
+cargo test --release --manifest-path bindings/android-uniffi/Cargo.toml
+```
+
+### Android 构建
+
+环境：JDK **17 或 21**（AGP 8.2.2 不支持 JDK 25）、Android SDK Platform 34、NDK `25.1.8937393`、`cargo-ndk`，并设置 `JAVA_HOME` / `ANDROID_NDK_HOME`。
+
+```bash
+bash scripts/build-android.sh release             # .so → Kotlin 绑定 → ABI 验收
+cd bindings/android && ./gradlew assembleRelease  # release APK
+```
+
+脚本必须分两步：UniFFI 0.32 的 Kotlin 绑定要从**已编译的库**读元数据，所以先 `cargo build --lib --release`，再 `touch build.rs` 触发生成脚本。产物为 `arm64-v8a` 与 `x86_64` 两个 ABI；`scripts/verify-android-abi.sh` 校验 ELF、SONAME、NEEDED 与未解析符号。
+
+release 签名密钥放在 `bindings/android/app/homework-release.jks`（已 gitignore），alias 固定为 `homework`；密码通过环境变量 `HOMEWORK_STORE_PASSWORD` / `HOMEWORK_KEY_PASSWORD` 提供。**签名一旦定下不能更换**，否则用户必须先卸载旧包才能安装新包。
+
+## CI/CD 与版本规则
+
+工作流：[`.github/workflows/ci.yml`](.github/workflows/ci.yml)。并行构建桌面三平台与 Android，全部 release 编译；任一环节失败则不发布。
+
+| 触发方式 | 通道 | Release tag / 名称 |
+| --- | --- | --- |
+| push 到 `main` / `master` | nightly（预发布） | `nightly-YYMMDD-N` |
+| push `stable*` 标签 | stable（正式） | `stable-YYMMDD-N` |
+| 手动运行工作流并选择通道 | nightly / stable | 对应前缀 |
+
+- `YYMMDD` 按**北京时间**；`N` 是当天该通道的第几次构建，**从 1 开始**，由仓库中已有 tag 的最大序号 +1 得出。同一 ref 的构建串行执行，避免序号撞车。
+- 例：`nightly-261129-1`、`nightly-261129-2`、`stable-261201-1`。
+- nightly 标记为预发布（prerelease），stable 为正式发布。
+- `generate_release_notes` 会附上自动生成的提交摘要。
+
+### 每个 Release 包含的产物
+
+| 平台 | Runner | 产物 |
+| --- | --- | --- |
+| Windows | `windows-latest` | `.msi`、NSIS `-setup.exe` |
+| Linux | `ubuntu-22.04` | `.deb`、`.rpm`、`.AppImage` |
+| macOS | `macos-latest` (Apple Silicon) | `.dmg`（ad-hoc 签名） |
+| Android | `ubuntu-22.04` | release 签名 `.apk`，文件名带版本号 |
+| 全部 | — | `SHA256SUMS.txt` |
+
+Linux 固定在 Ubuntu 22.04 构建，保证 AppImage 的 glibc 兼容性；macOS 用 ad-hoc 签名避免下载后被 Gatekeeper 判为损坏。正式分发仍需 Apple Developer 签名 / 公证与 Windows 代码签名。
+
+### Android 签名 Secret（可选）
+
+CI 不入库 keystore：优先用仓库 Secret 里的正式密钥，未配置才用临时密钥完成编译验证。
+
+**0. 先确认是否已有 keystore（最关键的一步）**
+
+```bash
+ls -l bindings/android/app/homework-release.jks
+```
+
+**已有就继续用它，千万不要重新生成**——换密钥等于换 App 身份，已安装的用户必须先卸载旧包才能装新包。密钥丢失时只能换身份并提前公告。
+
+**1. 确实没有 keystore 时，生成一个**
+
+`-keystore` 用的是相对路径，必须先切到仓库根目录（按你的实际路径修改）：
+
+```bash
+cd "C:/My-project/My-Project/My-project/drafftink-homework"
+ls bindings/android/app/build.gradle.kts   # 能列出说明目录正确
+```
+
+Git Bash（`\` 续行）：
+
+```bash
+"$JAVA_HOME/bin/keytool" -genkeypair \
+  -keystore bindings/android/app/homework-release.jks \
+  -alias homework -keyalg RSA -keysize 2048 -validity 10000 -storetype JKS \
+  -storepass CHANGE_ME_STORE_PW -keypass CHANGE_ME_KEY_PW \
+  -dname "CN=Drafftink, OU=Dev, O=drafftink, L=Unknown, ST=Unknown, C=CN"
+```
+
+PowerShell（**不支持 `\` 续行**，写成一行）：
+
+```powershell
+cd C:\My-project\My-Project\My-project\drafftink-homework
+& "$env:JAVA_HOME\bin\keytool" -genkeypair -keystore bindings\android\app\homework-release.jks -alias homework -keyalg RSA -keysize 2048 -validity 10000 -storetype JKS -storepass CHANGE_ME_STORE_PW -keypass CHANGE_ME_KEY_PW -dname "CN=Drafftink, OU=Dev, O=drafftink, L=Unknown, ST=Unknown, C=CN"
+```
+
+alias 必须是 `homework`；密码请替换成自己的强密码并妥善备份。如果想沿用 `app/build.gradle.kts` 里的默认回落值，两个密码都用 `homework2026`，此时下面两个密码 Secret 可以不配。
+
+> 若报 `FileNotFoundException: ...homework-release.jks (系统找不到指定的路径)`，是**当前工作目录不对**导致父目录找不到，不是密钥生成失败：`keytool` 不会自动创建多级目录。按上面的 `cd` 重跑即可；keystore 尚未生成，不会覆盖任何已有密钥。
+
+**2. 转成单行 base64**
+
+```bash
+# Git Bash
+base64 -w0 bindings/android/app/homework-release.jks > keystore.b64
+```
+
+```powershell
+# PowerShell（直接复制进剪贴板）
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("bindings\android\app\homework-release.jks")) | Set-Clipboard
+```
+
+`keystore.b64` 等价于明文密钥，用完请删除，不要提交入库。校验编码无误：
+
+```bash
+base64 -d keystore.b64 | cmp - bindings/android/app/homework-release.jks && echo OK
+```
+
+**3. 添加到 GitHub**
+
+仓库 → Settings → Secrets and variables → Actions → New repository secret，逐条添加（Name 严格一致，Value 粘贴时不要带引号、空格或换行）：
+
+| Secret | Value |
+| --- | --- |
+| `HOMEWORK_KEYSTORE_B64` | 上一步生成的单行 base64 文本 |
+| `HOMEWORK_STORE_PASSWORD` | store 密码；若沿用默认 `homework2026` 可省略 |
+| `HOMEWORK_KEY_PASSWORD` | key 密码；若沿用默认 `homework2026` 可省略 |
+
+Secret 保存后无法查看，只能删除重建；修改密码后记得同步更新 CI Secret 与本地环境变量。
+
+**4. 验证是否生效**
+
+手动运行工作流选 `nightly`，Android job 日志应出现 `使用 Secret 中的正式签名密钥`。下载 APK 核对签名指纹：
+
+```bash
+"$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs -v artifacts/android/*.apk
+"$JAVA_HOME/bin/keytool" -list -v -keystore bindings/android/app/homework-release.jks -alias homework
+```
+
+两处的 SHA-256 指纹应一致。未配置 Secret 时 CI 用临时密钥完成 release 编译验证，**临时签名的 APK 只能用于验证，不能用于正式发版**。
+
+## 已知约束
+
+- 安装包内部版本仍是 `0.1.0`（`tauri.conf.json` / `Cargo.toml`）；Release tag 才是通道版本。若需同步内部版本号，改配置后重新打 tag 即可。
+- Windows MSI 依赖 WiX Toolset v3（Tauri CLI 通常会自行下载）；若 MSI 步骤报找不到 `candle.exe` / `light.exe`，在 runner 上预装 WiX v3，或把 matrix 的 `bundles` 暂改为只用 `nsis`。
+- `crates/homework-storage-sqlite` 与 `bindings/android-uniffi` 被排除在根 workspace 之外，验证需单独进目录执行。
+- `bindings/harmony-napi` 需要 OHOS NDK 与网络拉 `napi-ohos`，当前不在 CI 范围。
