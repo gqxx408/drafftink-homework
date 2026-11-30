@@ -27,7 +27,10 @@ futures = "0.3"
 tokio-util = { version = "0.7", features = ["rt"] }
 tracing = "0.1"
 
-# ── headless peer（src/bin/p2p_peer.rs，e2e 双容器端到端测试入口）专需 ──
+# ── headless peer 专用依赖 ──
+# ⚠️ `src/bin/p2p_peer.rs` 当前不在仓库中；p2p_e2e 已改为运行时从
+# `P2P_PEER_BIN` 读取二进制路径。以下依赖为恢复该 bin 时预留，
+# 当前的 unused_dependencies 警告（axum / if-addrs）不影响构建。
 # sqlx：bin 直接开本地 hub.db（hub-core 的 SqliteStore）。feature 组合与
 # hub-core / hub-api 对齐（runtime-tokio-rustls），不引入 native-tls 栈。
 # 注：此前 sqlx 只在 dev-dependencies（测试自建库）；现在 bin 运行期也要开库，

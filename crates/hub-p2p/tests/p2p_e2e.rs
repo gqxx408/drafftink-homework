@@ -1,14 +1,15 @@
 //! # P2P 同机双进程端到端测试（7 个场景，全绿才算完成）
 //!
 //! 用 `std::process::Command` 启动两个 headless peer 子进程
-//! （二进制路径来自 `CARGO_BIN_EXE_p2p_peer`，Cargo 保证指向刚编译好的版本），
-//! 通过控制 HTTP API 驱动它们，验证 P2P 双通道：
+//! （二进制路径由环境变量 `P2P_PEER_BIN` 提供；仓库当前没有 src/bin/p2p_peer.rs，
+//! 不能再用编译期的 `CARGO_BIN_EXE_p2p_peer`），通过控制 HTTP API 驱动它们，验证 P2P 双通道：
 //! - **通道 A**：TCP 范围扫描发现（无 mDNS/UDP）+ libp2p TCP/Noise + gossipsub；
 //! - **通道 B**：离线事件包（共享目录 outbox → inbox 文件交换，`/sync_now` 手动触发）。
 //!
 //! 运行方式（默认 `cargo test` 不跑——已标 `#[ignore]`）：
 //! ```bash
-//! cargo test -p hub-p2p --test p2p_e2e -- --ignored --nocapture
+//! P2P_PEER_BIN=/path/to/p2p_peer \
+//!   cargo test -p hub-p2p --test p2p_e2e -- --ignored --nocapture
 //! ```
 //! 建议加 `--test-threads=2`（场景相互独立，可少量并行；端口是范围自选的，不冲突）。
 //!
@@ -35,8 +36,19 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
-/// headless peer 二进制（Cargo 编译期注入，总指向刚编译好的版本）。
-const BIN: &str = env!("CARGO_BIN_EXE_p2p_peer");
+/// headless peer 二进制路径（运行时可配置）。
+///
+/// 原设计用 `env!("CARGO_BIN_EXE_p2p_peer")` 编译期注入，但本仓库目前
+/// **没有** `crates/hub-p2p/src/bin/p2p_peer.rs`（Cargo.toml 里还留着给它的
+/// 依赖注释），Cargo 因此不会设置该变量，连 `#[ignore]` 的测试都在编译期
+/// 失败（CI 实测：`cargo test --workspace --release` 报
+/// `environment variable CARGO_BIN_EXE_p2p_peer not defined`）。
+/// 改成运行时读取：默认测试不执行，需要跑时显式提供二进制路径。
+fn peer_bin() -> Result<String> {
+    std::env::var("P2P_PEER_BIN").context(
+        "未设置 P2P_PEER_BIN：仓库当前没有 src/bin/p2p_peer.rs，请先提供编译好的 headless peer 二进制路径",
+    )
+}
 
 /// 轮询节奏：500ms 一次。
 const POLL: Duration = Duration::from_millis(500);
@@ -88,7 +100,8 @@ async fn spawn_peer(
         .open(&log_path)?;
     let err = out.try_clone()?;
 
-    let mut cmd = Command::new(BIN);
+    let bin = peer_bin()?;
+    let mut cmd = Command::new(&bin);
     cmd.env("PEER_NAME", name)
         .env("CLASS_TOPICS", classes)
         .env("DATA_DIR", data_dir)
@@ -103,7 +116,7 @@ async fn spawn_peer(
     }
     let child = cmd
         .spawn()
-        .with_context(|| format!("spawn {name}（{BIN}）失败"))?;
+        .with_context(|| format!("spawn {name}（{bin}）失败"))?;
 
     // 1) 等控制端口文件（peer 在 CTRL_PORT_RANGE 内自选端口后落盘）。
     let port = wait_ctrl_port(data_dir).await?;

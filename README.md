@@ -102,6 +102,13 @@ npm run build --prefix apps/desktop-vue          # vue-tsc + vite build
 cargo test --release --manifest-path bindings/android-uniffi/Cargo.toml
 ```
 
+`crates/hub-p2p/tests/p2p_e2e.rs` 的 7 个双进程场景默认 `#[ignore]`，不进常规 `cargo test`。仓库当前没有 `src/bin/p2p_peer.rs`，二进制路径改由 `P2P_PEER_BIN` 在运行时提供；要跑这些场景时：
+
+```bash
+P2P_PEER_BIN=/path/to/p2p_peer \
+  cargo test --release -p hub-p2p --test p2p_e2e -- --ignored --nocapture
+```
+
 ### Android 构建
 
 环境：JDK **17 或 21**（AGP 8.2.2 不支持 JDK 25）、Android SDK Platform 34、NDK `25.1.8937393`、`cargo-ndk`，并设置 `JAVA_HOME` / `ANDROID_NDK_HOME`。
