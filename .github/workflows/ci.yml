@@ -166,7 +166,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: apps/desktop-tauri -> target
+          # desktop-tauri 是根 workspace 的成员，cargo 把 target/ 放在仓库根
+          workspaces: . -> target
 
       - name: 安装前端依赖
         shell: bash
@@ -195,13 +196,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
+          # 产物在根 workspace 的 target/ 下（不是 apps/desktop-tauri/target）
           path: |
-            apps/desktop-tauri/target/release/bundle/msi/*.msi
-            apps/desktop-tauri/target/release/bundle/nsis/*.exe
-            apps/desktop-tauri/target/release/bundle/deb/*.deb
-            apps/desktop-tauri/target/release/bundle/rpm/*.rpm
-            apps/desktop-tauri/target/release/bundle/appimage/*.AppImage
-            apps/desktop-tauri/target/release/bundle/dmg/*.dmg
+            target/release/bundle/msi/*.msi
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/deb/*.deb
+            target/release/bundle/rpm/*.rpm
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/dmg/*.dmg
           if-no-files-found: error
 
   # ── 4) Android：Rust .so (release) + Kotlin 绑定 + release APK ────────

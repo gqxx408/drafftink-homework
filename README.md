@@ -91,6 +91,8 @@ node ../desktop-vue/node_modules/@tauri-apps/cli/tauri.js build \
   --config '{"build":{"beforeBuildCommand":null}}' --bundles deb,rpm,appimage
 ```
 
+产物在**仓库根**的 `target/release/bundle/{msi,nsis,deb,rpm,appimage,dmg}/`——`apps/desktop-tauri` 是根 workspace 的成员，cargo 会把 `target/` 放在 workspace 根，而不是 crate 目录下；CI 的上传路径也基于这一点。
+
 ### 验证（全部 release 编译）
 
 ```bash
