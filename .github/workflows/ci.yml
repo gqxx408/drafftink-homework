@@ -89,6 +89,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 独立仓库后 contracts 是同级 path 依赖，CI 需显式拉取到 ../drafftink-contracts
+      - name: 拉取契约 crate（path 依赖）
+        uses: actions/checkout@v4
+        with:
+          repository: gqxx408/drafftink-contracts
+          path: ../drafftink-contracts
+          fetch-depth: 1
+
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -151,6 +159,13 @@ jobs:
             artifact: desktop-macos
     steps:
       - uses: actions/checkout@v4
+
+      - name: 拉取契约 crate（path 依赖）
+        uses: actions/checkout@v4
+        with:
+          repository: gqxx408/drafftink-contracts
+          path: ../drafftink-contracts
+          fetch-depth: 1
 
       - name: Linux 系统依赖（WebKitGTK / 打包工具）
         if: matrix.os == 'ubuntu-22.04'
@@ -221,6 +236,13 @@ jobs:
       HOMEWORK_KEY_PASSWORD: ${{ secrets.HOMEWORK_KEY_PASSWORD || 'homework2026' }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: 拉取契约 crate（path 依赖）
+        uses: actions/checkout@v4
+        with:
+          repository: gqxx408/drafftink-contracts
+          path: ../drafftink-contracts
+          fetch-depth: 1
 
       - uses: actions/setup-java@v4
         with:
