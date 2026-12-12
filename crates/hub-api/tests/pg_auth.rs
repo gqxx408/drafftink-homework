@@ -103,6 +103,16 @@ async fn pg_login_uses_pg_username_and_sub() {
         .expect("token 可校验");
     assert_eq!(claims.sub, username, "JWT sub 必须是 PG username");
 
+    // 阶段 D 契约：login 必须回传 userId（PG users.id），
+    // 桌面端用它当 UserDto.id，从而不需要本地教师影子账号。
+    let user_id = body["userId"].as_i64().expect("登录响应必须带 userId");
+    let pg_id: i32 = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+        .bind(&username)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(user_id, pg_id as i64, "userId 必须等于 PG users.id");
+
     // 错误口令 → 401
     let (status, _) = post_login(&app, &username, "wrong").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -235,6 +245,16 @@ async fn pg_register_creates_account_and_returns_usable_token() {
         .expect("token 可校验");
     assert_eq!(claims.sub, username);
     assert_eq!(claims.role, "Teacher", "开放注册不得授予特权角色");
+
+    // 阶段 D 契约：register 必须回传 userId（PG users.id）。
+    // 桌面端靠它当 UserDto.id——没有它就只能退回写本地教师影子账号。
+    let user_id = body["userId"].as_i64().expect("注册响应必须带 userId");
+    let pg_id: i32 = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+        .bind(&username)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(user_id, pg_id as i64, "userId 必须等于 PG users.id");
 
     // PG 里确实建了账号，且后续可登录
     let role: String = sqlx::query_scalar("SELECT role FROM users WHERE username = $1")

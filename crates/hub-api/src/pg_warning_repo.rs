@@ -5,8 +5,6 @@
 //!
 //! PG schema 与 hw.db 有三处差异，在此显式收敛（不为此改领域层）：
 //! - `classes.class_uid`：PG 无列 → 空串（`class_key_of` 会按 id+name 兜底）；
-//! - `assignments.exam_type`：PG 无列 → `'regular'`（ExamType::Regular 的落库值，
-//!   判定层默认难度基准，不会因为缺列把成绩误判成回家作业）；
 //! - `p2p_remote_events`：PG 无表 → 远端事件恒空。C/S 模式下成绩直接写服务端，
 //!   同事之间不再走 P2P 投影，本地那条 `remote_events` 分支在服务端无数据来源。
 //!
@@ -95,9 +93,9 @@ impl SnapshotRepository for PgSnapshotRepo {
         student_id: i32,
     ) -> Result<Vec<SubmissionRow>, CoreError> {
         // PG 的 assignments.date 是 DATE，投影成 TEXT 与 SQLite/端口 DTO 对齐。
-        // exam_type 无列 → 'regular'（见模块头）。
+        // exam_type 列由 pg_schema 幂等补齐，与桌面同口径（期中/期末影响预警难度）。
         let rows = sqlx::query(
-            "SELECT a.date::text AS date, a.title AS title, 'regular'::varchar AS exam_type,
+            "SELECT a.date::text AS date, a.title AS title, a.exam_type AS exam_type,
                     a.subject AS subject, sub.status AS status, sub.score AS score
              FROM submissions sub
              JOIN assignments a ON a.id = sub.assignment_id

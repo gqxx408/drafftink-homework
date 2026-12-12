@@ -1127,8 +1127,7 @@ async fn send(tx: &mpsc::Sender<DbEvent>, event: DbEvent) {
 // ─────────────────────────────────── 错题分析（P1 内核 / P2 复习调度） ───────────────────────────────────
 
 use crate::mistake::{
-    self, CauseCounts, ClassHeatmap, ErrorCause, HeatmapCell, HeatmapRow, KpMasteryView,
-    QuestionType, RedoResult, ReviewItem,
+    self, ClassHeatmap, ErrorCause, KpMasteryView, QuestionType, RedoResult, ReviewItem,
 };
 use mistake::mastery::{params_for, update as mastery_update};
 
@@ -1336,30 +1335,19 @@ pub(crate) async fn get_student_mastery(
     student_id: i32,
     subject: &str,
 ) -> anyhow::Result<Vec<KpMasteryView>> {
-    #[derive(Debug, Clone)]
-    struct KpNode {
-        id: i32,
-        name: String,
-        parent_id: Option<i32>,
-    }
-    let kps: Vec<KpNode> = sqlx::query_as::<_, (i32, String, Option<i32>)>(
+    // 查询（SQLite 方言）→ 组装走 mistake::aggregate 纯函数（与 PG 仓储共用单一判定源）。
+    let kps: Vec<mistake::aggregate::KpNode> = sqlx::query_as::<_, (i32, String, Option<i32>)>(
         "SELECT id, name, parent_id FROM knowledge_points WHERE subject = ? ORDER BY id",
     )
     .bind(subject)
     .fetch_all(pool)
     .await?
     .into_iter()
-    .map(|(id, name, parent_id)| KpNode { id, name, parent_id })
+    .map(|(id, name, parent_id)| mistake::aggregate::KpNode { id, name, parent_id })
     .collect();
 
-    #[derive(Debug, sqlx::FromRow)]
-    struct MRow {
-        kp_id: i32,
-        p_mastery: f64,
-        attempts: i32,
-    }
-    let rows: Vec<MRow> = sqlx::query_as::<_, MRow>(
-        "SELECT m.kp_id, m.p_mastery, m.attempts
+    let rows: Vec<mistake::aggregate::MasteryRow> = sqlx::query_as::<_, (i32, i32, f64, i32)>(
+        "SELECT m.student_id, m.kp_id, m.p_mastery, m.attempts
            FROM kp_mastery m
            JOIN knowledge_points k ON k.id = m.kp_id
           WHERE m.student_id = ? AND k.subject = ?",
@@ -1367,7 +1355,15 @@ pub(crate) async fn get_student_mastery(
     .bind(student_id)
     .bind(subject)
     .fetch_all(pool)
-    .await?;
+    .await?
+    .into_iter()
+    .map(|(student_id, kp_id, p_mastery, attempts)| mistake::aggregate::MasteryRow {
+        student_id,
+        kp_id,
+        p_mastery,
+        attempts,
+    })
+    .collect();
 
     // 同一 kp 的 concept 类错题次数 → 系统性薄弱判定
     let concept_counts: std::collections::HashMap<i32, usize> = sqlx::query_as::<_, (i32, i64)>(
@@ -1385,123 +1381,7 @@ pub(crate) async fn get_student_mastery(
     .map(|(kp_id, c)| (kp_id, c as usize))
     .collect();
 
-    let mut by_kp: std::collections::HashMap<i32, (f64, i32)> = std::collections::HashMap::new();
-    for r in rows {
-        by_kp.insert(r.kp_id, (r.p_mastery.clamp(0.0, 1.0), r.attempts.max(0)));
-    }
-
-    // children[kp_id] -> 直接子节点（按 id 稳定排序）
-    let mut children: std::collections::HashMap<i32, Vec<&KpNode>> =
-        std::collections::HashMap::new();
-    let mut roots: Vec<&KpNode> = Vec::new();
-    for k in &kps {
-        match k.parent_id {
-            Some(pid) => children.entry(pid).or_default().push(k),
-            None => roots.push(k),
-        }
-    }
-    for kids in children.values_mut() {
-        kids.sort_by_key(|k| k.id);
-    }
-    roots.sort_by_key(|k| k.id);
-
-    /// 一个节点聚合后的最终值：p = 掌握度，attempts = 子树出题次数，
-    /// concept = 子树 concept 类错题数（系统性薄弱沿树向上看总数）。
-    #[derive(Debug, Clone, Copy)]
-    struct FinalAgg {
-        p: f64,
-        attempts: i32,
-        concept: usize,
-    }
-    // final[kp_id]：Some = 该节点有值（自身记录或子树聚合），None = 整棵子树都没练过
-    let mut final_map: std::collections::HashMap<i32, FinalAgg> =
-        std::collections::HashMap::new();
-
-    // 自底向上：后序遍历（子先于父），父级拿「直接子节点的 final 值」做加权。
-    // 权重 = 子节点的子树 attempts（至少 1，避免 0 次练习的子节点被完全忽略）。
-    fn post_order(
-        node: &KpNode,
-        children: &std::collections::HashMap<i32, Vec<&KpNode>>,
-        by_kp: &std::collections::HashMap<i32, (f64, i32)>,
-        concept_counts: &std::collections::HashMap<i32, usize>,
-        final_map: &mut std::collections::HashMap<i32, FinalAgg>,
-    ) {
-        for kid in children.get(&node.id).into_iter().flatten() {
-            post_order(kid, children, by_kp, concept_counts, final_map);
-        }
-        // 先放自身记录（若有）
-        if let Some(&(p, attempts)) = by_kp.get(&node.id) {
-            final_map.insert(
-                node.id,
-                FinalAgg {
-                    p,
-                    attempts,
-                    concept: concept_counts.get(&node.id).copied().unwrap_or(0),
-                },
-            );
-        }
-        // 再用直接子节点的 final 值覆盖聚合（文档 3.1：父 = 子加权；聚合优先于自身记录，
-        // 因为父节点通常不单独出题，它的水位就该反映整棵子树）
-        let mut sum = 0.0_f64;
-        let mut wsum = 0.0_f64;
-        let mut att_sum = 0_i32;
-        let mut concept_sum = 0_usize;
-        let mut has_child_data = false;
-        if let Some(kids) = children.get(&node.id) {
-            for kid in kids {
-                if let Some(f) = final_map.get(&kid.id) {
-                    has_child_data = true;
-                    let w = f.attempts.max(1) as f64;
-                    sum += f.p * w;
-                    wsum += w;
-                    att_sum += f.attempts;
-                    concept_sum += f.concept;
-                }
-            }
-        }
-        if has_child_data {
-            let agg = if wsum <= 0.0 { 0.0 } else { sum / wsum };
-            final_map.insert(
-                node.id,
-                FinalAgg { p: agg.clamp(0.0, 1.0), attempts: att_sum, concept: concept_sum },
-            );
-        }
-    }
-    for root in &roots {
-        post_order(root, &children, &by_kp, &concept_counts, &mut final_map);
-    }
-
-    // DFS 输出（父在前、子紧随），带树深；无数据的叶节点不占行，避免空行刷屏
-    fn emit(
-        node: &KpNode,
-        depth: i32,
-        children: &std::collections::HashMap<i32, Vec<&KpNode>>,
-        final_map: &std::collections::HashMap<i32, FinalAgg>,
-        out: &mut Vec<KpMasteryView>,
-    ) {
-        if let Some(f) = final_map.get(&node.id) {
-            out.push(KpMasteryView {
-                kp_id: node.id,
-                kp_name: node.name.clone(),
-                parent_id: node.parent_id,
-                p_mastery: f.p,
-                attempts: f.attempts,
-                level: mistake::mastery::level_of(f.p).label(),
-                is_systemic: mistake::mastery::is_systemic(f.concept, f.p),
-                depth,
-            });
-        }
-        if let Some(kids) = children.get(&node.id) {
-            for kid in kids {
-                emit(kid, depth + 1, children, final_map, out);
-            }
-        }
-    }
-    let mut views: Vec<KpMasteryView> = Vec::new();
-    for root in &roots {
-        emit(root, 0, &children, &final_map, &mut views);
-    }
-    Ok(views)
+    Ok(mistake::aggregate::aggregate_student_mastery(&kps, &rows, &concept_counts))
 }
 
 /// 今日复习队列：某班在 `day`（`YYYY-MM-DD`，传今天即可）该重做的错题，按学号排序。
@@ -1840,13 +1720,8 @@ pub(crate) async fn get_class_heatmap(
     class_id: i32,
     subject: &str,
 ) -> anyhow::Result<ClassHeatmap> {
-    #[derive(Debug, sqlx::FromRow)]
-    struct KpRow {
-        id: i32,
-        name: String,
-    }
-    // 列：本班有掌握度记录的该科目知识点（父子都可能，但父通常不写行）
-    let kps: Vec<KpRow> = sqlx::query_as::<_, KpRow>(
+    // 查询（SQLite 方言）→ 组装走 mistake::aggregate 纯函数（与 PG 仓储共用单一判定源）。
+    let kps: Vec<(i32, String)> = sqlx::query_as(
         "SELECT DISTINCT k.id, k.name
            FROM knowledge_points k
            JOIN kp_mastery m ON m.kp_id = k.id
@@ -1859,29 +1734,19 @@ pub(crate) async fn get_class_heatmap(
     .fetch_all(pool)
     .await?;
 
-    #[derive(Debug, sqlx::FromRow)]
-    struct StuRow {
-        id: i32,
-        name: String,
-        student_number: String,
-    }
-    let stus: Vec<StuRow> = sqlx::query_as::<_, StuRow>(
+    let stus: Vec<mistake::aggregate::StudentRow> = sqlx::query_as::<_, (i32, String, String)>(
         // 学号是 TEXT：纯数字按数值序（先长度后字典序，1..9 < 10..13），混入非数字的排最后
         "SELECT id, name, student_number FROM students WHERE class_id = ?
           ORDER BY (student_number GLOB '*[^0-9]*'), LENGTH(student_number), student_number",
     )
     .bind(class_id)
     .fetch_all(pool)
-    .await?;
+    .await?
+    .into_iter()
+    .map(|(id, name, student_number)| mistake::aggregate::StudentRow { id, name, student_number })
+    .collect();
 
-    #[derive(Debug, sqlx::FromRow)]
-    struct MRow {
-        student_id: i32,
-        kp_id: i32,
-        p_mastery: f64,
-        attempts: i32,
-    }
-    let ms: Vec<MRow> = sqlx::query_as::<_, MRow>(
+    let ms: Vec<mistake::aggregate::MasteryRow> = sqlx::query_as::<_, (i32, i32, f64, i32)>(
         "SELECT m.student_id, m.kp_id, m.p_mastery, m.attempts
            FROM kp_mastery m
            JOIN students s ON s.id = m.student_id
@@ -1889,10 +1754,18 @@ pub(crate) async fn get_class_heatmap(
     )
     .bind(class_id)
     .fetch_all(pool)
-    .await?;
+    .await?
+    .into_iter()
+    .map(|(student_id, kp_id, p_mastery, attempts)| mistake::aggregate::MasteryRow {
+        student_id,
+        kp_id,
+        p_mastery,
+        attempts,
+    })
+    .collect();
 
     // 错因分布：按 (学生, kp) 聚合四值计数
-    let cause_rows: Vec<(i32, i32, String, i64)> = sqlx::query_as(
+    let cause_rows: Vec<mistake::aggregate::CauseRow> = sqlx::query_as(
         "SELECT w.student_id, w.kp_id, w.error_cause, COUNT(*)
            FROM wrong_questions w
            JOIN students s ON s.id = w.student_id
@@ -1903,67 +1776,7 @@ pub(crate) async fn get_class_heatmap(
     .fetch_all(pool)
     .await?;
 
-    let kp_index: std::collections::HashMap<i32, usize> = kps
-        .iter()
-        .enumerate()
-        .map(|(i, k)| (k.id, i))
-        .collect();
-    let row_index: std::collections::HashMap<i32, usize> = stus
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.id, i))
-        .collect();
-
-    let mut rows: Vec<HeatmapRow> = stus
-        .into_iter()
-        .map(|s| HeatmapRow {
-            student_id: s.id,
-            name: s.name,
-            student_number: s.student_number,
-            cells: vec![HeatmapCell::default(); kps.len()],
-        })
-        .collect();
-
-    for m in ms {
-        let (Some(&ci), Some(&ri)) = (kp_index.get(&m.kp_id), row_index.get(&m.student_id)) else {
-            continue;
-        };
-        rows[ri].cells[ci] = HeatmapCell {
-            p_mastery: Some(m.p_mastery.clamp(0.0, 1.0)),
-            attempts: m.attempts.max(0),
-            causes: None,
-            is_systemic: false,
-        };
-    }
-
-    let mut cause_map: std::collections::HashMap<(i32, i32), CauseCounts> =
-        std::collections::HashMap::new();
-    for (sid, kid, cause, cnt) in cause_rows {
-        let entry = cause_map.entry((sid, kid)).or_default();
-        match cause.as_str() {
-            "concept" => entry.concept += cnt,
-            "compute" => entry.compute += cnt,
-            "read" => entry.read += cnt,
-            "careless" => entry.careless += cnt,
-            _ => {}
-        }
-    }
-    for ((sid, kid), counts) in cause_map {
-        let (Some(&ri), Some(&ci)) = (row_index.get(&sid), kp_index.get(&kid)) else {
-            continue;
-        };
-        let cell = &mut rows[ri].cells[ci];
-        let p = cell.p_mastery.unwrap_or(0.0);
-        cell.causes = Some(counts.clone());
-        cell.is_systemic = mistake::is_systemic(counts.concept.max(0) as usize, p);
-    }
-
-    Ok(ClassHeatmap {
-        subject: subject.to_string(),
-        kp_ids: kps.iter().map(|k| k.id).collect(),
-        kp_names: kps.into_iter().map(|k| k.name).collect(),
-        rows,
-    })
+    Ok(mistake::aggregate::build_class_heatmap(subject, &kps, &stus, &ms, &cause_rows))
 }
 
 // ─────────────────────────────────── 订正追踪 / 预警确认 ───────────────────────────────────

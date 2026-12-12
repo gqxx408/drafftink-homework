@@ -45,10 +45,130 @@ pub async fn ensure_submission_grade_level(pool: &PgPool) -> anyhow::Result<()> 
     Ok(())
 }
 
+/// 考试类型列：桌面建作业时按 regular/homework/quiz/mock/midterm/final/competition
+/// 落库，预警判定据此映射 WorkType（难度系数）。SQLite 有此列，PG 早期 schema 漏了；
+/// 默认 regular 与 SQLite 的历史数据迁移口径一致。
+pub async fn ensure_assignment_exam_type(pool: &PgPool) -> anyhow::Result<()> {
+    sqlx::query(
+        "ALTER TABLE assignments ADD COLUMN IF NOT EXISTS exam_type VARCHAR(20) NOT NULL DEFAULT 'regular'",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 知识点树：每科目一棵，parent_id 自引用。与 SQLite 同构（阶段 C1）。
+pub async fn ensure_knowledge_points(pool: &PgPool) -> anyhow::Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS knowledge_points (
+            id         SERIAL PRIMARY KEY,
+            subject    TEXT NOT NULL,
+            parent_id  INTEGER REFERENCES knowledge_points(id) ON DELETE CASCADE,
+            name       TEXT NOT NULL,
+            UNIQUE (subject, parent_id, name)
+        )",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 教师评语：唯一键 (student_id, semester) 不带 class_id（学生换班评语跟着走）。
+pub async fn ensure_teacher_comments(pool: &PgPool) -> anyhow::Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS teacher_comments (
+            id         SERIAL PRIMARY KEY,
+            student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+            class_id   INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+            semester   TEXT NOT NULL,
+            kind       TEXT NOT NULL DEFAULT 'teacher',
+            text       TEXT NOT NULL,
+            author     TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            UNIQUE (student_id, semester)
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_teacher_comments_class_semester
+         ON teacher_comments (class_id, semester)",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 错题库三表（阶段 C2）：错题记录、BKT 掌握度、SM-2 复习队列。与 SQLite 同构。
+pub async fn ensure_mistake_tables(pool: &PgPool) -> anyhow::Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS wrong_questions (
+            id             SERIAL PRIMARY KEY,
+            student_id     INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+            assignment_id  INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+            kp_id          INTEGER NOT NULL REFERENCES knowledge_points(id) ON DELETE CASCADE,
+            question_hash  TEXT,
+            error_cause    TEXT NOT NULL,
+            score_lost     DOUBLE PRECISION NOT NULL DEFAULT 0,
+            is_redo_passed INTEGER,
+            created_at     TEXT NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_wrong_questions_student_kp
+         ON wrong_questions (student_id, kp_id)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_wrong_questions_hash ON wrong_questions (question_hash)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS kp_mastery (
+            student_id      INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+            kp_id           INTEGER NOT NULL REFERENCES knowledge_points(id) ON DELETE CASCADE,
+            p_mastery       DOUBLE PRECISION NOT NULL DEFAULT 0.2,
+            attempts        INTEGER NOT NULL DEFAULT 0,
+            last_error_at   TEXT,
+            last_correct_at TEXT,
+            PRIMARY KEY (student_id, kp_id)
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS review_schedule (
+            id            SERIAL PRIMARY KEY,
+            student_id    INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+            question_hash TEXT NOT NULL,
+            kp_id         INTEGER NOT NULL REFERENCES knowledge_points(id) ON DELETE CASCADE,
+            ease          DOUBLE PRECISION NOT NULL DEFAULT 2.5,
+            interval_days INTEGER NOT NULL DEFAULT 1,
+            due_at        TEXT NOT NULL,
+            streak        INTEGER NOT NULL DEFAULT 0
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_review_schedule_due ON review_schedule (due_at)")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// 应用全部 PG schema 补丁（启动与测试共用）。
 pub async fn ensure_all(pool: &PgPool) -> anyhow::Result<()> {
     ensure_user_role(pool).await?;
     ensure_warning_id_unique(pool).await?;
     ensure_submission_grade_level(pool).await?;
+    ensure_assignment_exam_type(pool).await?;
+    ensure_knowledge_points(pool).await?;
+    ensure_teacher_comments(pool).await?;
+    ensure_mistake_tables(pool).await?;
     Ok(())
 }

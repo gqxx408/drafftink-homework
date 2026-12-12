@@ -70,6 +70,16 @@ pub fn router_with_business(
         .route("/api/students/:id/notes", post(handlers::add_note))
         .route("/api/students/:id/profile", get(handlers::get_profile))
         .route("/api/events", post(handlers::publish_event))
+        // 阶段 C1：知识点是全局科目树（只登录闸，无班级维度）。
+        .route(
+            "/api/knowledge-points/:id",
+            get(crate::kp_comment_handlers::list_knowledge_points)
+                .delete(crate::kp_comment_handlers::delete_knowledge_point),
+        )
+        .route(
+            "/api/knowledge-points",
+            post(crate::kp_comment_handlers::create_knowledge_point),
+        )
         .layer(auth.clone());
 
     // 注意 layering 顺序：axum 中最后 add 的 layer 位于最外层、最先执行，
@@ -78,21 +88,78 @@ pub fn router_with_business(
     // 成绩单读路径（C/S）：JWT 鉴权后由服务端权威业务库出快照。
     // 只挂 auth，不挂角色守卫——归属由 GradeStore 按 teacher_id 逐班校验（§6）。
     let classes = Router::new()
+        // 阶段 B：班级/学生/作业/提交 CRUD + 预警确认，桌面端 CP 模式数据源。
+        .route("/api/classes", get(crate::class_handlers::list_classes).post(crate::class_handlers::create_class))
+        .route(
+            "/api/classes/:class_id",
+            axum::routing::delete(crate::class_handlers::delete_class),
+        )
+        .route(
+            "/api/classes/:class_id/students",
+            get(crate::class_handlers::list_students),
+        )
+        .route(
+            "/api/classes/:class_id/assignments",
+            get(crate::class_handlers::list_assignments).post(crate::class_handlers::create_assignment),
+        )
+        .route(
+            "/api/classes/:class_id/submissions",
+            get(crate::class_handlers::get_submissions).post(crate::write_handlers::save_submissions),
+        )
+        .route(
+            "/api/warning-ack",
+            post(crate::class_handlers::acknowledge_class_warning),
+        )
         .route(
             "/api/classes/:class_id/grade-snapshot",
             get(handlers::grade_snapshot),
         )
         .route(
-            "/api/classes/:class_id/submissions",
-            post(crate::write_handlers::save_submissions),
-        )
-        .route(
             "/api/classes/:class_id/students/import",
             post(crate::write_handlers::import_students),
+        )
+        // 阶段 C1：教师评语（带班级归属闸）
+        .route(
+            "/api/classes/:class_id/comments",
+            get(crate::kp_comment_handlers::list_class_comments),
+        )
+        .route(
+            "/api/classes/:class_id/comments/:student_id",
+            get(crate::kp_comment_handlers::get_teacher_comment).post(
+                crate::kp_comment_handlers::save_teacher_comment,
+            ),
+        )
+        // 阶段 C2：错题库/复习/热力图（班级粒度）
+        .route(
+            "/api/classes/:class_id/review-queue",
+            get(crate::mistake_handlers::get_review_queue),
+        )
+        .route(
+            "/api/classes/:class_id/heatmap",
+            get(crate::mistake_handlers::get_class_heatmap),
+        )
+        // 学生粒度：掌握度
+        .route(
+            "/api/students/:id/mastery",
+            get(crate::mistake_handlers::get_student_mastery),
+        )
+        // 错题录入与复习重做（动作型）
+        .route(
+            "/api/wrong-questions",
+            post(crate::mistake_handlers::add_wrong_question),
+        )
+        .route(
+            "/api/reviews/:id/redo",
+            post(crate::mistake_handlers::record_redo),
         )
         .route(
             "/api/classes/:class_id/warnings",
             get(crate::write_handlers::class_warnings),
+        )
+        // 阶段 D：订正追踪汇总
+        .route(
+            "/api/classes/:class_id/correction-summary",
+            get(crate::class_handlers::correction_summary),
         )
         .layer(auth.clone());
 

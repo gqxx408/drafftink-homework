@@ -10,6 +10,8 @@
 
 pub mod mastery;
 pub mod scheduler;
+/// 掌握度聚合/热力图组装的纯函数（SQLite 与 PG 仓储共用，单一判定源）
+pub mod aggregate;
 
 pub use mastery::{is_systemic, level_of, BktParams, MasteryLevel};
 pub use scheduler::Sm2State;

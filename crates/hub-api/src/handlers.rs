@@ -142,7 +142,9 @@ pub async fn login(
     );
     let secret = jwt_secret().map_err(hub_err)?;
     let token = create_token(&claims, &secret).map_err(hub_err)?;
-    Ok(Json(json!({ "token": token })))
+    // userId：业务库主键（PG = users.id）。桌面端 CP 登录用它当 UserDto.id，
+    // 替代历史上的本地影子账号 id（阶段 D 删除影子账号）。
+    Ok(Json(json!({ "token": token, "userId": identity.user_id })))
 }
 
 /// POST /api/auth/register —— 开放注册（对齐桌面单机注册体验）。
@@ -189,7 +191,7 @@ pub async fn register(
         ));
     }
 
-    let sub = match crate::auth_source::register(
+    let (sub, user_id) = match crate::auth_source::register(
         &state,
         &req.username,
         &req.password,
@@ -201,7 +203,7 @@ pub async fn register(
     )
     .await
     {
-        Ok(sub) => sub,
+        Ok((sub, user_id)) => (sub, user_id),
         Err(crate::auth_source::RegisterError::Exists) => {
             state.login_limiter.record_failure(&limit_key);
             return Err(err(StatusCode::CONFLICT, "用户名已存在"));
@@ -224,7 +226,7 @@ pub async fn register(
     let claims = claims_for(&sub, "Teacher", vec![], vec![]);
     let secret = jwt_secret().map_err(hub_err)?;
     let token = create_token(&claims, &secret).map_err(hub_err)?;
-    Ok(Json(json!({ "token": token })))
+    Ok(Json(json!({ "token": token, "userId": user_id })))
 }
 
 /// POST /api/students/{id}/notes —— 保存教师备注。

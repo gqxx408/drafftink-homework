@@ -157,7 +157,7 @@ pub async fn migrate_sqlite_to_pg(
 
     // ── assignments（date: TEXT → DATE）──
     let rows = sqlx::query(
-        "SELECT id, class_id, date, subject, title, created_at FROM assignments ORDER BY id",
+        "SELECT id, class_id, date, subject, title, exam_type, created_at FROM assignments ORDER BY id",
     )
     .fetch_all(sqlite)
     .await
@@ -166,17 +166,19 @@ pub async fn migrate_sqlite_to_pg(
         let date: NaiveDate = parse_date(r.get("date"))?;
         let created: DateTime<Utc> = parse_ts(r.get("created_at"))?;
         sqlx::query(
-            "INSERT INTO assignments (id, class_id, date, subject, title, created_at)
-             VALUES ($1,$2,$3,$4,$5,$6)
+            "INSERT INTO assignments (id, class_id, date, subject, title, exam_type, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)
              ON CONFLICT (id) DO UPDATE SET
                class_id=EXCLUDED.class_id, date=EXCLUDED.date, subject=EXCLUDED.subject,
-               title=EXCLUDED.title, created_at=EXCLUDED.created_at",
+               title=EXCLUDED.title, exam_type=EXCLUDED.exam_type,
+               created_at=EXCLUDED.created_at",
         )
         .bind(r.get::<i32, _>("id"))
         .bind(r.get::<i32, _>("class_id"))
         .bind(date)
         .bind(r.get::<String, _>("subject"))
         .bind(r.get::<String, _>("title"))
+        .bind(r.get::<String, _>("exam_type"))
         .bind(created)
         .execute(&mut *tx)
         .await

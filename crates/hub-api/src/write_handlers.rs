@@ -47,12 +47,12 @@ pub struct ImportReportWire {
     pub failed_rows: Vec<(String, String)>,
 }
 
-fn err(status: StatusCode, code: &str, msg: &str) -> (StatusCode, Json<Value>) {
+pub(crate) fn err(status: StatusCode, code: &str, msg: &str) -> (StatusCode, Json<Value>) {
     (status, Json(json!({ "code": code, "error": msg })))
 }
 
 /// JWT sub → 业务库 teacher_id + 班级归属校验。返回 403/404/503 的稳定错误。
-async fn authorize(
+pub(crate) async fn authorize(
     state: &AppState,
     sub: &str,
     class_id: i32,

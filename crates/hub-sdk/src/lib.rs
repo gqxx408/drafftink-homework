@@ -5,7 +5,12 @@ pub mod client;
 /// `GradeStore` 的 HTTP driver：C/S 架构里客户端读成绩单的实现
 pub mod grade_store;
 
-pub use client::{HubClient, ImportReportWire, SubmissionDeltaWire, WarningWire};
+pub use client::{
+    AssignmentWire, CauseCountsWire, ClassWire, CorrectionRowWire, HeatmapCellWire,
+    HeatmapRowWire, HeatmapWire, HubClient, ImportReportWire, KnowledgePointWire, MasteryViewWire,
+    RedoResultWire, ReviewItemWire, StudentWire, SubmissionDeltaWire, SubmissionWire,
+    TeacherCommentWire, WarningWire, WrongQuestionWire,
+};
 pub use grade_store::HttpGradeStore;
 
 use anyhow::Result;

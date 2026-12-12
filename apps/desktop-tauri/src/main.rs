@@ -40,31 +40,36 @@ struct AppState {
     /// 用 `Arc` 是因为启动 P2P 的后台任务要回写这个槽位，而 `State` 只能借用。
     p2p: Arc<Mutex<p2p_runtime::P2pSlot>>,
     /// hub REST 会话（双登录成功后写入）。`HubClient` 内部持 token，可共享 clone。
-    /// `None` = 未连 hub / 登录失败降级，此时 grade_source=http 会自动回落本地。
+    /// `None` = 未连 hub / 登录失败降级，此时 mode=Server 会自动回落本地。
     hub_client: Arc<Mutex<Option<hub_sdk::HubClient>>>,
-    /// 成绩单读源：`local`(默认，读 hw.db) / `http`(读服务端权威库)。
-    /// 由 `HUB_GRADE_SOURCE` 启动时读一次，运行期不变。
-    grade_source: GradeSource,
+    /// 运行模式：`Local`（单机：hw.db + P2P）/ `Server`（C/S：PG 权威库）。
+    /// **单一开关**：由 `HUB_API_URL` 决定，认证与数据源同源。
+    /// 历史上的 `HUB_GRADE_SOURCE` 双开关已删除——它允许「认证在服务端、数据在本地」的
+    /// 分裂配置（只配 URL 不配 GRADE_SOURCE 时新服务端化命令会静默走本地）。
+    mode: Mode,
 }
 
-/// 成绩单读源配置。
+/// 运行模式（阶段 D 统一后的唯一开关）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GradeSource {
+enum Mode {
+    /// 单机：一切读写本地 hw.db，P2P 照旧。
     Local,
-    Http,
+    /// C/S：数据在服务端 PG，本地只留登录态。
+    Server,
 }
 
-impl GradeSource {
-    /// 从环境变量解析；`http` 之外一律 Local，拼错配置不该让应用起不来。
+impl Mode {
+    /// 启动时读一次，运行期不变。配了 `HUB_API_URL` 即 C/S——认证与数据源必须同源。
     fn from_env() -> Self {
-        Self::parse(std::env::var("HUB_GRADE_SOURCE").ok().as_deref())
+        Self::from_url(std::env::var("HUB_API_URL").ok().as_deref())
     }
 
-    /// 纯解析函数（可单测）：只认 `http`/`HTTP`，其余（含拼错）回落 Local。
-    fn parse(raw: Option<&str>) -> Self {
-        match raw {
-            Some("http") | Some("HTTP") => GradeSource::Http,
-            _ => GradeSource::Local,
+    /// 纯判定（可单测）：URL 配了且非空 = C/S。
+    fn from_url(url: Option<&str>) -> Self {
+        if cp_mode_from_url(url) {
+            Mode::Server
+        } else {
+            Mode::Local
         }
     }
 }
@@ -201,42 +206,19 @@ fn current_teacher_id(state: &State<'_, AppState>) -> Result<i32, String> {
 
 /// CP（C/S）模式：配了 HUB_API_URL 就走 hub/PG 认证，不再查本地 hw.db。
 fn is_cp_mode() -> bool {
-    std::env::var("HUB_API_URL")
-        .ok()
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false)
+    cp_mode_from_url(std::env::var("HUB_API_URL").ok().as_deref())
 }
 
-/// CP 登录后在本地 hw.db 建/取一个与 PG username 同名的「影子账号」，
-/// 只为了给尚未服务端化的本地命令（加作业/预警/报告等）提供 i32 teacher_id。
-/// 密码是随机占位串——本地库永远不能用它登录，避免「用 PG 密码开本地后门」。
-async fn ensure_local_shadow_user(pool: &sqlx::SqlitePool, username: &str) -> Result<i32, String> {
-    if let Some(id) = sqlx::query_scalar::<_, i32>("SELECT id FROM users WHERE username = ?")
-        .bind(username)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?
-    {
-        return Ok(id);
-    }
-    let placeholder = hub_core::new_id("shadow"); // 随机串，无人知道明文 → 本地无法登录此账号
-    let hash = hub_core::auth::hash_password(&placeholder).map_err(|e| e.to_string())?;
-    sqlx::query_scalar::<_, i32>(
-        "INSERT INTO users (username, password_hash, display_name) VALUES (?, ?, ?) RETURNING id",
-    )
-    .bind(username)
-    .bind(&hash)
-    .bind(username)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| format!("建立本地影子账号失败：{e}"))
+/// 纯判定（可单测）：URL 配了且非空 = C/S 模式。
+fn cp_mode_from_url(url: Option<&str>) -> bool {
+    url.map(|v| !v.trim().is_empty()).unwrap_or(false)
 }
 
 /// 当前是否走服务端权威库写/读路径。
-/// 条件：`HUB_GRADE_SOURCE=http` 且已建立 hub 会话（有 JWT）。
+/// 条件：C/S 模式（配了 `HUB_API_URL`）且已建立 hub 会话（有 JWT）。
 /// 否则一律本地——单机/降级路径必须照常可用。
 fn use_server_backend(state: &AppState) -> Option<hub_sdk::HubClient> {
-    if state.grade_source != GradeSource::Http {
+    if state.mode != Mode::Server {
         return None;
     }
     state.hub_client.lock().unwrap().clone()
@@ -261,10 +243,15 @@ async fn login(
             .await
             .map_err(|e| format!("服务端登录失败：{e}"))?;
         *state.hub_client.lock().unwrap() = Some(client.clone());
-        // JWT sub 就是 PG username；用它对齐本地影子账号拿 i32 id。
+        // JWT sub 就是 PG username；UserDto.id 用服务端的业务库主键（PG users.id）。
+        // 阶段 D：不再建本地影子账号——CP 模式下所有数据都在服务端，本地不需要教师行。
         let sub = client.current_user_id();
         let name = if sub.is_empty() { username.clone() } else { sub };
-        let id = ensure_local_shadow_user(&state.pool, &name).await?;
+        // 拿不到业务库主键就让 CP 登录失败——teacher_id=0 会让所有归属校验失准，
+        // 表现为「能登录但看不到任何班级」，比登不进去更难排查。
+        let id = client
+            .current_pg_user_id()
+            .ok_or_else(|| "服务端未返回用户 id（userId），无法在服务端模式下定位教师身份".to_string())?;
         (id, name.clone(), name)
     } else {
         // 单机模式：原本地 hw.db 认证不变。
@@ -297,7 +284,7 @@ async fn register(
     display_name: String,
 ) -> Result<UserDto, String> {
     let (id, login_name, display_name) = if is_cp_mode() {
-        // CP 模式：账号建在服务端 PG（注册即登录），本地只留同名影子账号拿 i32 id。
+        // CP 模式：账号建在服务端 PG（注册即登录），本地不留任何教师行（阶段 D 已删影子账号）。
         let client = hub_sdk::HubClient::new(
             std::env::var("HUB_API_URL").unwrap().trim().trim_end_matches('/'),
             "",
@@ -309,7 +296,10 @@ async fn register(
         *state.hub_client.lock().unwrap() = Some(client.clone());
         let sub = client.current_user_id();
         let name = if sub.is_empty() { username.clone() } else { sub };
-        let id = ensure_local_shadow_user(&state.pool, &name).await?;
+        // 同 login：拿不到业务库主键即注册失败，不静默用 0。
+        let id = client
+            .current_pg_user_id()
+            .ok_or_else(|| "服务端未返回用户 id（userId），无法在服务端模式下定位教师身份".to_string())?;
         (id, name.clone(), name)
     } else {
         let user = facade::register_user(&state.pool, &username, &password, &display_name)
@@ -355,6 +345,13 @@ async fn current_user(state: State<'_, AppState>) -> Result<Option<UserDto>, Str
 
 #[tauri::command(rename_all = "camelCase")]
 async fn list_classes(state: State<'_, AppState>) -> Result<Vec<ClassDto>, String> {
+    if let Some(client) = use_server_backend(&state) {
+        let rows = client
+            .list_classes()
+            .await
+            .map_err(|e| format!("服务端读取班级失败：{e}"))?;
+        return Ok(rows.into_iter().map(|c| ClassDto { id: c.id, name: c.name }).collect());
+    }
     let teacher_id = current_teacher_id(&state)?;
     let classes = facade::list_classes(&state.pool, teacher_id)
         .await
@@ -370,6 +367,21 @@ async fn list_students(
     state: State<'_, AppState>,
     class_id: i32,
 ) -> Result<Vec<StudentDto>, String> {
+    if let Some(client) = use_server_backend(&state) {
+        let rows = client
+            .list_students(class_id)
+            .await
+            .map_err(|e| format!("服务端读取学生失败：{e}"))?;
+        return Ok(rows
+            .into_iter()
+            .map(|s| StudentDto {
+                id: s.id,
+                class_id: s.class_id,
+                name: s.name,
+                student_number: s.student_number,
+            })
+            .collect());
+    }
     let teacher_id = current_teacher_id(&state)?;
     facade::assert_class_owner(&state.pool, teacher_id, class_id)
         .await
@@ -393,6 +405,22 @@ async fn list_assignments(
     state: State<'_, AppState>,
     class_id: i32,
 ) -> Result<Vec<AssignmentDto>, String> {
+    if let Some(client) = use_server_backend(&state) {
+        let rows = client
+            .list_assignments(class_id)
+            .await
+            .map_err(|e| format!("服务端读取作业失败：{e}"))?;
+        return Ok(rows
+            .into_iter()
+            .map(|a| AssignmentDto {
+                id: a.id,
+                date: a.date,
+                title: a.title,
+                subject: a.subject,
+                exam_type: a.exam_type,
+            })
+            .collect());
+    }
     let teacher_id = current_teacher_id(&state)?;
     facade::assert_class_owner(&state.pool, teacher_id, class_id)
         .await
@@ -417,6 +445,24 @@ async fn get_submissions(
     state: State<'_, AppState>,
     class_id: i32,
 ) -> Result<Vec<SubmissionDto>, String> {
+    if let Some(client) = use_server_backend(&state) {
+        let rows = client
+            .get_submissions(class_id)
+            .await
+            .map_err(|e| format!("服务端读取提交失败：{e}"))?;
+        return Ok(rows
+            .into_iter()
+            .map(|s| SubmissionDto {
+                assignment_id: s.assignment_id,
+                student_id: s.student_id,
+                status: s.status,
+                score: s.score,
+                correction_status: s.correction_status,
+                wrong_questions: s.wrong_questions,
+                grade_level: s.grade_level,
+            })
+            .collect());
+    }
     let teacher_id = current_teacher_id(&state)?;
     facade::assert_class_owner(&state.pool, teacher_id, class_id)
         .await
@@ -555,6 +601,13 @@ async fn save_submissions_bulk(
 
 #[tauri::command(rename_all = "camelCase")]
 async fn create_class(state: State<'_, AppState>, name: String) -> Result<i32, String> {
+    if let Some(client) = use_server_backend(&state) {
+        let c = client
+            .create_class(&name)
+            .await
+            .map_err(|e| format!("服务端建班失败：{e}"))?;
+        return Ok(c.id);
+    }
     let teacher_id = current_teacher_id(&state)?;
     facade::add_class(&state.pool, teacher_id, &name)
         .await
@@ -571,6 +624,14 @@ async fn create_assignment(
     // 学科（可选；不传/空 = 未填，assignments.subject 落空串）。
     subject: Option<String>,
 ) -> Result<i32, String> {
+    if let Some(client) = use_server_backend(&state) {
+        let exam = exam_type.parse::<ExamType>().unwrap_or(ExamType::Regular);
+        let a = client
+            .create_assignment(class_id, &date, &content, exam.as_str(), subject.as_deref())
+            .await
+            .map_err(|e| format!("服务端建作业失败：{e}"))?;
+        return Ok(a.id);
+    }
     let teacher_id = current_teacher_id(&state)?;
     facade::assert_class_owner(&state.pool, teacher_id, class_id)
         .await
@@ -664,6 +725,12 @@ async fn import_students_file(
 
 #[tauri::command(rename_all = "camelCase")]
 async fn delete_class(state: State<'_, AppState>, class_id: i32) -> Result<(), String> {
+    if let Some(client) = use_server_backend(&state) {
+        return client
+            .delete_class(class_id)
+            .await
+            .map_err(|e| format!("服务端删班失败：{e}"));
+    }
     let teacher_id = current_teacher_id(&state)?;
     facade::assert_class_owner(&state.pool, teacher_id, class_id)
         .await
@@ -720,6 +787,28 @@ async fn add_wrong_question(
     score_lost: Option<f64>,
     question_hash: Option<String>,
 ) -> Result<WrongQuestionDto, String> {
+    if let Some(client) = use_server_backend(&state) {
+        let w = client
+            .add_wrong_question(
+                student_id,
+                assignment_id,
+                kp_id,
+                &error_cause,
+                score_lost.unwrap_or(0.0),
+                question_hash.as_deref(),
+            )
+            .await
+            .map_err(|e| format!("服务端录错题失败：{e}"))?;
+        return Ok(WrongQuestionDto {
+            id: w.id,
+            student_id: w.student_id,
+            assignment_id: w.assignment_id,
+            kp_id: w.kp_id,
+            question_hash: w.question_hash,
+            error_cause: w.error_cause,
+            score_lost: w.score_lost,
+        });
+    }
     facade::add_wrong_question(
         &state.pool,
         student_id,
@@ -741,6 +830,26 @@ async fn get_student_mastery(
     student_id: i32,
     subject: String,
 ) -> Result<Vec<KpMasteryView>, String> {
+    if let Some(client) = use_server_backend(&state) {
+        let rows = client
+            .get_student_mastery(student_id, &subject)
+            .await
+            .map_err(|e| format!("服务端读掌握度失败：{e}"))?;
+        return Ok(rows
+            .into_iter()
+            .map(|m| KpMasteryView {
+                kp_id: m.kp_id,
+                kp_name: m.kp_name,
+                parent_id: m.parent_id,
+                p_mastery: m.p_mastery,
+                attempts: m.attempts,
+                // 同 record_redo：level 是 p 的纯函数，本地重算。
+                level: homework_core::mistake::mastery::level_of(m.p_mastery).label(),
+                is_systemic: m.is_systemic,
+                depth: m.depth,
+            })
+            .collect());
+    }
     facade::get_student_mastery(&state.pool, student_id, &subject)
         .await
         .map_err(|e| e.to_string())
@@ -753,6 +862,28 @@ async fn get_review_queue(
     class_id: i32,
     day: Option<String>,
 ) -> Result<Vec<ReviewItem>, String> {
+    // 服务端与本地同语义：day 缺省 = 今天，可预览其它天。
+    if let Some(client) = use_server_backend(&state) {
+        let rows = client
+            .get_review_queue(class_id, day.as_deref())
+            .await
+            .map_err(|e| format!("服务端读复习队列失败：{e}"))?;
+        return Ok(rows
+            .into_iter()
+            .map(|r| ReviewItem {
+                review_id: r.review_id,
+                student_id: r.student_id,
+                student_name: r.student_name,
+                kp_id: r.kp_id,
+                kp_name: r.kp_name,
+                error_cause: r.error_cause,
+                question_hash: r.question_hash,
+                due_at: r.due_at,
+                interval_days: r.interval_days,
+                streak: r.streak,
+            })
+            .collect());
+    }
     let teacher_id = current_teacher_id(&state)?;
     facade::get_review_queue(&state.pool, teacher_id, class_id, day.as_deref())
         .await
@@ -766,6 +897,24 @@ async fn record_redo(
     review_id: i32,
     passed: bool,
 ) -> Result<RedoResult, String> {
+    if let Some(client) = use_server_backend(&state) {
+        let r = client
+            .record_redo(review_id, passed)
+            .await
+            .map_err(|e| format!("服务端记录重做失败：{e}"))?;
+        return Ok(RedoResult {
+            review_id: r.review_id,
+            passed: r.passed,
+            p_mastery: r.p_mastery,
+            // level 是 p 的纯函数（mistake::mastery::level_of），本地重算即可，
+            // 避免 String → &'static str 的所有权纠缠；两端算法同源，结果一致。
+            level: homework_core::mistake::mastery::level_of(r.p_mastery).label(),
+            interval_days: r.interval_days,
+            ease: r.ease,
+            due_at: r.due_at,
+            graduated: r.graduated,
+        });
+    }
     facade::record_redo(&state.pool, review_id, passed)
         .await
         .map_err(|e| e.to_string())
@@ -780,6 +929,22 @@ async fn list_knowledge_points(
     state: State<'_, AppState>,
     subject: String,
 ) -> Result<Vec<KnowledgePointView>, String> {
+    if let Some(client) = use_server_backend(&state) {
+        let rows = client
+            .list_knowledge_points(&subject)
+            .await
+            .map_err(|e| format!("服务端读知识点失败：{e}"))?;
+        return Ok(rows
+            .into_iter()
+            .map(|k| KnowledgePointView {
+                id: k.id,
+                subject: k.subject,
+                parent_id: k.parent_id,
+                name: k.name,
+                depth: k.depth,
+            })
+            .collect());
+    }
     current_teacher_id(&state)?;
     facade::list_knowledge_points(&state.pool, &subject)
         .await
@@ -794,6 +959,12 @@ async fn create_knowledge_point(
     parent_id: Option<i32>,
     name: String,
 ) -> Result<i32, String> {
+    if let Some(client) = use_server_backend(&state) {
+        return client
+            .create_knowledge_point(&subject, parent_id, &name)
+            .await
+            .map_err(|e| format!("服务端建知识点失败：{e}"));
+    }
     current_teacher_id(&state)?;
     facade::create_knowledge_point(&state.pool, &subject, parent_id, &name)
         .await
@@ -806,6 +977,12 @@ async fn delete_knowledge_point(
     state: State<'_, AppState>,
     kp_id: i32,
 ) -> Result<i32, String> {
+    if let Some(client) = use_server_backend(&state) {
+        return client
+            .delete_knowledge_point(kp_id)
+            .await
+            .map_err(|e| format!("服务端删知识点失败：{e}"));
+    }
     current_teacher_id(&state)?;
     facade::delete_knowledge_point(&state.pool, kp_id)
         .await
@@ -819,6 +996,41 @@ async fn get_class_heatmap(
     class_id: i32,
     subject: String,
 ) -> Result<ClassHeatmap, String> {
+    if let Some(client) = use_server_backend(&state) {
+        let h = client
+            .get_class_heatmap(class_id, &subject)
+            .await
+            .map_err(|e| format!("服务端读热力图失败：{e}"))?;
+        return Ok(ClassHeatmap {
+            subject: h.subject,
+            kp_ids: h.kp_ids,
+            kp_names: h.kp_names,
+            rows: h
+                .rows
+                .into_iter()
+                .map(|r| homework_core::mistake::HeatmapRow {
+                    student_id: r.student_id,
+                    name: r.name,
+                    student_number: r.student_number,
+                    cells: r
+                        .cells
+                        .into_iter()
+                        .map(|c| homework_core::mistake::HeatmapCell {
+                            p_mastery: c.p_mastery,
+                            attempts: c.attempts,
+                            causes: c.causes.map(|x| homework_core::mistake::CauseCounts {
+                                concept: x.concept,
+                                compute: x.compute,
+                                read: x.read,
+                                careless: x.careless,
+                            }),
+                            is_systemic: c.is_systemic,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        });
+    }
     let teacher_id = current_teacher_id(&state)?;
     facade::get_class_heatmap(&state.pool, teacher_id, class_id, &subject)
         .await
@@ -866,20 +1078,20 @@ async fn load_grade_snapshot(
 
     // 注入点：按配置 + 会话现造 driver，调用方（下方矩阵构造）完全不认具体类型。
     // 降级纪律：配了 http 但没连上 hub（登录失败/未登录）→ 回落本地，不让导出卡死。
-    let store: Box<dyn GradeStore> = match state.grade_source {
-        GradeSource::Http => match state.hub_client.lock().unwrap().as_ref() {
+    let store: Box<dyn GradeStore> = match state.mode {
+        Mode::Server => match state.hub_client.lock().unwrap().as_ref() {
             Some(client) => Box::new(hub_sdk::HttpGradeStore::new(std::sync::Arc::new(
                 client.clone(),
             ))),
             None => {
-                tracing::warn!("grade_source=http 但无 hub 会话，回落本地库");
+                tracing::warn!("C/S 模式但无 hub 会话，回落本地库");
                 Box::new(homework_core::grade_store::SqliteGradeStore::new(
                     state.pool.clone(),
                     teacher_id,
                 ))
             }
         },
-        GradeSource::Local => Box::new(homework_core::grade_store::SqliteGradeStore::new(
+        Mode::Local => Box::new(homework_core::grade_store::SqliteGradeStore::new(
             state.pool.clone(),
             teacher_id,
         )),
@@ -1028,6 +1240,139 @@ async fn export_grades_ods(
     Ok(Some(path.to_string_lossy().to_string()))
 }
 
+/// 把服务端的班级数据搬进一个**内存 SQLite**，让 core 的 export_pdf 照常渲染。
+///
+/// 为什么这么绕：学期报告的排版/百分位/评语排版都在 core 里（`facade::export_pdf`
+/// 绑 `SqlitePool`），在服务端重写一遍聚合逻辑必然与本地漂移。搬数据而不是搬算法，
+/// 两端拿到的是同一份渲染代码——零漂移。
+///
+/// 内存库用 core 自己的迁移建表（`init_db_at`），列结构与本地 hw.db 完全一致。
+async fn materialize_class_for_report(
+    client: &hub_sdk::HubClient,
+    class_id: i32,
+    teacher_id: i32,
+) -> Result<(sqlx::SqlitePool, String), String> {
+    let pool = homework_core::db::init_db_at("sqlite::memory:")
+        .await
+        .map_err(|e| format!("准备报告数据失败：{e}"))?;
+    let classes = client
+        .list_classes()
+        .await
+        .map_err(|e| format!("服务端读取班级失败：{e}"))?;
+    let class = classes
+        .into_iter()
+        .find(|c| c.id == class_id)
+        .ok_or_else(|| format!("服务端没有班级 {class_id}"))?;
+    sqlx::query("INSERT OR REPLACE INTO classes (id, teacher_id, name) VALUES (?,?,?)")
+        .bind(class_id)
+        .bind(teacher_id)
+        .bind(&class.name)
+        .execute(&pool)
+        .await
+        .map_err(|e| format!("写入班级失败：{e}"))?;
+    // 教师行：core 的评语归属校验按 teacher_id 走，这里给内存库补一条占位行。
+    sqlx::query(
+        "INSERT OR REPLACE INTO users (id, username, password_hash, display_name)
+         VALUES (?,?,?,?)",
+    )
+    .bind(teacher_id)
+    .bind("report-user")
+    .bind("report")
+    .bind("报告教师")
+    .execute(&pool)
+    .await
+    .map_err(|e| format!("写入教师行失败：{e}"))?;
+
+    for s in client
+        .list_students(class_id)
+        .await
+        .map_err(|e| format!("服务端读取学生失败：{e}"))?
+    {
+        sqlx::query(
+            "INSERT OR REPLACE INTO students (id, class_id, student_number, name) VALUES (?,?,?,?)",
+        )
+        .bind(s.id)
+        .bind(s.class_id)
+        .bind(&s.student_number)
+        .bind(&s.name)
+        .execute(&pool)
+        .await
+        .map_err(|e| format!("写入学生失败：{e}"))?;
+    }
+    for a in client
+        .list_assignments(class_id)
+        .await
+        .map_err(|e| format!("服务端读取作业失败：{e}"))?
+    {
+        sqlx::query(
+            "INSERT OR REPLACE INTO assignments (id, class_id, date, subject, title, exam_type)
+             VALUES (?,?,?,?,?,?)",
+        )
+        .bind(a.id)
+        .bind(class_id)
+        .bind(&a.date)
+        .bind(&a.subject)
+        .bind(&a.title)
+        .bind(&a.exam_type)
+        .execute(&pool)
+        .await
+        .map_err(|e| format!("写入作业失败：{e}"))?;
+    }
+    for s in client
+        .get_submissions(class_id)
+        .await
+        .map_err(|e| format!("服务端读取提交失败：{e}"))?
+    {
+        sqlx::query(
+            "INSERT OR REPLACE INTO submissions
+                 (assignment_id, student_id, status, score, correction_status, wrong_questions, grade_level)
+             VALUES (?,?,?,?,?,?,?)",
+        )
+        .bind(s.assignment_id)
+        .bind(s.student_id)
+        .bind(&s.status)
+        .bind(&s.score)
+        .bind(&s.correction_status)
+        .bind(&s.wrong_questions)
+        .bind(&s.grade_level)
+        .execute(&pool)
+        .await
+        .map_err(|e| format!("写入提交失败：{e}"))?;
+    }
+    // 评语：core 按 (student_id, semester) 取；学期名要与 resolve_semester 同口径。
+    let semester = sqlx::query_scalar::<_, Option<String>>("SELECT semester FROM classes WHERE id = ?")
+        .bind(class_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|e| format!("读取学期失败：{e}"))?
+        .unwrap_or_default();
+    let semester = if semester.trim().is_empty() {
+        format!("{} 学期", chrono::Utc::now().format("%Y"))
+    } else {
+        semester
+    };
+    for c in client
+        .list_class_comments(class_id)
+        .await
+        .map_err(|e| format!("服务端读取评语失败：{e}"))?
+    {
+        sqlx::query(
+            "INSERT OR REPLACE INTO teacher_comments
+                 (student_id, class_id, semester, kind, text, author, created_at, updated_at)
+             VALUES (?,?,?,'teacher',?,?,datetime('now'),datetime('now'))",
+        )
+        .bind(c.student_id)
+        .bind(class_id)
+        .bind(&semester)
+        .bind(&c.text)
+        .bind("报告教师")
+        .execute(&pool)
+        .await
+        .map_err(|e| format!("写入评语失败：{e}"))?;
+    }
+    Ok((pool, class.name))
+}
+
 /// 导出某班学期总评 PDF（整班一份多页，每生一页），**弹原生「另存为」让用户选位置**。
 ///
 /// 与 [`export_grades_xlsx`] 同构：先 `assert_class_owner` 做归属校验，再调内核
@@ -1046,6 +1391,21 @@ async fn export_semester_pdf(
     state: State<'_, AppState>,
     class_id: i32,
 ) -> Result<Option<String>, String> {
+    // C/S 模式：数据在服务端，先搬到内存 SQLite 再调 core 渲染（算法零复制）。
+    if let Some(client) = use_server_backend(&state) {
+        let teacher_id = state
+            .current_user
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|u| u.id)
+            .unwrap_or(0);
+        let (pool, class_name) = materialize_class_for_report(&client, class_id, teacher_id).await?;
+        let bytes = facade::export_pdf(&pool, teacher_id, class_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        return save_pdf_via_dialog(&app, &state, bytes, &class_name);
+    }
     let teacher_id = current_teacher_id(&state)?;
     facade::assert_class_owner(&state.pool, teacher_id, class_id)
         .await
@@ -1065,9 +1425,18 @@ async fn export_semester_pdf(
     let bytes = facade::export_pdf(&state.pool, teacher_id, class_id)
         .await
         .map_err(|e| e.to_string())?;
+    save_pdf_via_dialog(&app, &state, bytes, &class_name)
+}
 
+/// 把渲染好的 PDF 交给老师选位置落盘（原生「另存为」；取消 = None，不留半成品）。
+fn save_pdf_via_dialog(
+    app: &tauri::AppHandle,
+    state: &State<'_, AppState>,
+    bytes: Vec<u8>,
+    class_name: &str,
+) -> Result<Option<String>, String> {
     // 默认文件名：`学期总评-{班级}-{时间戳}.pdf`（非法字符已由 helper 清掉）。
-    let default_name = default_file_name("学期总评", &class_name, "pdf");
+    let default_name = default_file_name("学期总评", class_name, "pdf");
 
     // 默认目录：`data/reports/`（相对 data_dir，即程序目录下的 data/）。
     let default_dir = state.data_dir.join("reports");
@@ -1075,7 +1444,7 @@ async fn export_semester_pdf(
 
     // 弹原生「另存为」对话框，让老师自己决定存到哪（桌面、U盘、微信文件夹…）。
     // 取消时返回 None —— 不做任何落盘，不留下半成品。
-    let picked = tauri_plugin_dialog::DialogExt::dialog(&app)
+    let picked = tauri_plugin_dialog::DialogExt::dialog(app)
         .file()
         .set_file_name(&default_name)
         .set_directory(&default_dir)
@@ -1314,6 +1683,18 @@ async fn get_teacher_comment(
     class_id: i32,
     student_id: i32,
 ) -> Result<Option<TeacherCommentDto>, String> {
+    if let Some(client) = use_server_backend(&state) {
+        let c = client
+            .get_teacher_comment(class_id, student_id)
+            .await
+            .map_err(|e| format!("服务端读评语失败：{e}"))?;
+        return Ok(c.map(|c| TeacherCommentDto {
+            student_id: c.student_id,
+            semester: c.semester,
+            text: c.text,
+            updated_at: c.updated_at,
+        }));
+    }
     let teacher_id = current_teacher_id(&state)?;
     let c = facade::get_teacher_comment(&state.pool, teacher_id, class_id, student_id)
         .await
@@ -1337,6 +1718,12 @@ async fn save_teacher_comment(
     student_id: i32,
     text: String,
 ) -> Result<(), String> {
+    if let Some(client) = use_server_backend(&state) {
+        return client
+            .save_teacher_comment(class_id, student_id, &text)
+            .await
+            .map_err(|e| format!("服务端存评语失败：{e}"));
+    }
     let teacher_id = current_teacher_id(&state)?;
     let semester = facade::resolve_semester(&state.pool, class_id)
         .await
@@ -1377,6 +1764,24 @@ async fn get_correction_summary(
     state: State<'_, AppState>,
     class_id: i32,
 ) -> Result<Vec<homework_core::db::models::CorrectionRow>, String> {
+    if let Some(client) = use_server_backend(&state) {
+        let rows = client
+            .correction_summary(class_id)
+            .await
+            .map_err(|e| format!("服务端读订正汇总失败：{e}"))?;
+        return Ok(rows
+            .into_iter()
+            .map(|r| homework_core::db::models::CorrectionRow {
+                assignment_id: r.assignment_id,
+                date: r.date,
+                title: r.title,
+                total: r.total,
+                pending: r.pending,
+                done: r.done,
+                re_correct: r.re_correct,
+            })
+            .collect());
+    }
     let teacher_id = current_teacher_id(&state)?;
     facade::correction_summary(&state.pool, teacher_id, class_id)
         .await
@@ -1389,6 +1794,15 @@ async fn ack_warning(
     state: State<'_, AppState>,
     warning_id: String,
 ) -> Result<bool, String> {
+    if let Some(client) = use_server_backend(&state) {
+        // CP 模式：确认服务端 PG local_warnings（与 class_warnings 同源），
+        // 归属由服务端按 warning_id → 学生 → 班级自行校验，不传 class_id。
+        client
+            .ack_warning(&warning_id)
+            .await
+            .map_err(|e| format!("服务端确认预警失败：{e}"))?;
+        return Ok(true);
+    }
     let teacher_id = current_teacher_id(&state)?;
     facade::ack_warning(&state.pool, teacher_id, &warning_id)
         .await
@@ -1720,9 +2134,8 @@ fn main() {
                 data_dir,
                 p2p: Arc::new(Mutex::new(p2p_runtime::P2pSlot::Off)),
                 hub_client: Arc::new(Mutex::new(None)),
-                grade_source: GradeSource::from_env(),
-            });
-            // 自动备份：启动补当天快照 + 每小时检查跨天（data/backups/，保留 14 份）
+                mode: Mode::from_env(),
+            });            // 自动备份：启动补当天快照 + 每小时检查跨天（data/backups/，保留 14 份）
             if let Some(backups) = backups_dir_of(&db_url) {
                 tauri::async_runtime::spawn(backup_loop(pool.clone(), backups));
             }
@@ -1783,16 +2196,52 @@ fn main() {
 }
 
 #[cfg(test)]
-mod grade_source_tests {
-    use super::GradeSource;
+mod mode_tests {
+    use super::{cp_mode_from_url, Mode};
 
     #[test]
-    fn http_only_switch_is_explicit_and_fails_safe() {
-        assert_eq!(GradeSource::parse(Some("http")), GradeSource::Http);
-        assert_eq!(GradeSource::parse(Some("HTTP")), GradeSource::Http);
-        // 拼错/未配/空串一律本地：误配置不该让导出走一条没认证的路。
-        assert_eq!(GradeSource::parse(Some("htp")), GradeSource::Local);
-        assert_eq!(GradeSource::parse(Some("")), GradeSource::Local);
-        assert_eq!(GradeSource::parse(None), GradeSource::Local);
+    fn mode_is_decided_by_hub_api_url_only() {
+        // 阶段 D：唯一开关。配了 URL = C/S（认证与数据同源），未配 = 单机。
+        assert_eq!(
+            Mode::from_url(Some("http://127.0.0.1:8000")),
+            Mode::Server
+        );
+        assert_eq!(Mode::from_url(None), Mode::Local);
+        assert_eq!(Mode::from_url(Some("")), Mode::Local);
+    }
+
+    #[test]
+    fn cp_mode_is_decided_by_hub_api_url_only() {
+        // 阶段 A：P2P 启停与状态回报都以此为准——配了 URL 就是 C/S，P2P 必须停。
+        assert!(cp_mode_from_url(Some("http://127.0.0.1:8000")));
+        assert!(cp_mode_from_url(Some(" https://hub.example.com/ ")), "空白包裹也算配了");
+        assert!(!cp_mode_from_url(Some("")), "空串 = 单机");
+        assert!(!cp_mode_from_url(Some("   ")), "全空白 = 单机");
+        assert!(!cp_mode_from_url(None), "未配 = 单机");
+    }
+
+    #[test]
+    fn mode_and_cp_mode_never_disagree() {
+        // 防回归：历史上 `Mode`（认证源）与 `cp_mode`（数据源）是两个独立判定，
+        // 允许出现「认证在服务端、数据在本地」的分裂配置。
+        // 阶段 D 统一后两者必须对同一 URL 给出同一答案。
+        for url in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("http://127.0.0.1:8000"),
+            Some(" https://hub.example.com/ "),
+            Some("http://x"),
+        ] {
+            assert_eq!(
+                Mode::from_url(url),
+                if cp_mode_from_url(url) {
+                    Mode::Server
+                } else {
+                    Mode::Local
+                },
+                "URL = {url:?} 时 mode 与 cp_mode 判定必须一致"
+            );
+        }
     }
 }

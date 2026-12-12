@@ -55,6 +55,42 @@
 - §6 错误信息不含密钥：日志与返回值不得泄露身份文件 / 凭据。
 - §8 双客户端 binding 一致性：桌面与 Android 共用同一份判定逻辑与 DTO。
 
+### C/S 模式（可选：服务端共享）
+
+单机模式是默认形态，全部功能在本地跑。若要多名老师共用同一份数据（跨网络、无需 P2P 组网），可启用 C/S 模式：
+
+| 组件 | 说明 |
+| --- | --- |
+| PostgreSQL 16 | 权威数据源（业务库 `drafftink_homework`） |
+| `crates/hub-api` | axum 服务端，承载认证 + 业务读写端点；JWT 鉴权 |
+| 桌面端 | 配 `HUB_API_URL` 即切到 C/S 模式 |
+
+**单一开关**：只认 `HUB_API_URL`——配了非空 URL 就是 C/S 模式，未配就是单机模式。历史上的 `HUB_GRADE_SOURCE` 双开关已删除，避免出现「认证在服务端、数据在本地」的分裂状态。
+
+```bash
+# 1. 起 PG
+docker run -d --name postgres16 -e POSTGRES_PASSWORD='<你的口令>' \
+  -p 5432:5432 -v pgdata:/var/lib/postgresql/data postgres:16
+
+# 2. 起 hub-api（默认监听 127.0.0.1:8080，用 HUB_ADDR 改）
+HUB_JWT_SECRET='<长随机串>' HUB_PG_URL='postgres://postgres:<口令>@127.0.0.1:5432/drafftink_homework' \
+  cargo run --release -p hub-api
+
+# 3. 桌面端指向它
+export HUB_API_URL='http://127.0.0.1:8080'
+```
+
+要点：
+
+- **`HUB_JWT_SECRET` 必填**：release 构建缺省会拒绝启动（debug 构建回退 dev-secret 并告警）。
+- **两库分工**：`school-hub.db`（中枢库，账号/JWT/预警）+ PG 业务库（班级/学生/作业/提交/错题/知识点），用 `HUB_PG_URL` 指向 PG；不配 `HUB_PG_URL` 时业务端点返回 503。
+
+- **PG 是唯一权威库**：C/S 模式下桌面端不再写本地 hw.db，也不再建本地教师影子账号。
+- **不跑 P2P**：C/S 模式下 P2P 节点不启动（`p2p_status` 返回 `state="server"`），数据共享由 PG 承担，**不需要 P2P 端口或共享文件夹**。
+- **单机模式完全不受影响**：不配 `HUB_API_URL` 时 hw.db + P2P 照旧工作。
+- **算法不复制**：BKT-lite 掌握度、SM-2 复习调度、热力图聚合等判定逻辑仍在 `homework_core::mistake` 内，PG 与 SQLite 共用同一份纯函数，不会漂移。学期 PDF 导出在 C/S 下是把服务端数据搬进内存 SQLite 后调同一份 `facade::export_pdf`。
+- 详见 [`docs/cs-p2p-server-migration-plan.md`](docs/cs-p2p-server-migration-plan.md)。
+
 ## 目录速览
 
 ```text

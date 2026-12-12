@@ -1,6 +1,12 @@
 # C/S 模式下 P2P 相关命令服务端化方案
 
-> 状态：**提案（未实施）** · 2026-12-12
+> 状态：**阶段 A、B、C1、C2、D 全部实施完毕** · 2026-12-12
+> 实施记录见 `.workbuddy/memory/2026-12-12.md`。
+> **阶段 B 修正**：影子账号未能删除——核实时发现还有 13 处 `current_teacher_id()` 属于阶段 C
+> 命令（错题/知识点/导出/评语等），提前删会让它们挂掉。删除操作顺延到阶段 D，
+> 阶段 B 只把这 8 个命令的依赖切断（已达成）。
+> **阶段 D 修正**：原方案写「删除 `p2p_runtime` 模块」与「保留单机模式完整 P2P 能力」自相矛盾，
+> 核实结论是**不能删**——单机模式的 P2P 同步是产品立足点。C/S 模式下 P2P 改为停用（代码保留）。
 > 目标：消除「影子账号无班级归属」遗留，让 C/S 模式不再依赖本地 hw.db 的 P2P/class 数据。
 
 ## 1. 核心结论（先说判断）
@@ -79,25 +85,41 @@
 | `DELETE /api/classes/:id` | 删班（服务端 CASCADE） |
 | `POST /api/classes/:id/warnings/:wid/ack` | 确认 PG `local_warnings`（与 `class_warnings` 同源） |
 
-hub-sdk 补对应 8 个方法；桌面 9 个命令加 `if mode == Server` 分支。**等这一阶段完成，`ensure_local_shadow_user()` 与 teacher_id i32 就可以删除**——这是本次迁移的真正终点。
+hub-sdk 补对应 8 个方法；桌面 9 个命令加 `if mode == Server` 分支。
 
-**验收**：CP 模式下全新安装（hw.db 完全空白、只有影子账号）能完成 建班→导入名单→建作业→保存成绩→看预警→确认预警 全流程；断言 hw.db 中业务表无写入。
+**实施修正**：原以为此阶段后可删影子账号，核实时发现还有 13 处 teacher_id 依赖属于阶段 C 命令，故删除顺延到阶段 D。本阶段达成的目标是「这 8 个命令不再写 hw.db」。预警确认端点实际走 `/api/warning-ack`（无 class_id，服务端按 warning_id 自行推归属），避免客户端伪造班级。
+
+**验收（已通过）**：真 PG 测试 `class_crud.rs` 覆盖 建班→列班→建作业(exam_type 保留)→建学生→保存成绩(含等第)→列提交→预警确认→越权拒绝→删班 CASCADE，全绿。
 
 ### 阶段 C — 次优先命令（按使用频率排）
 
-错题/复习/知识点/heatmap/评语/导出/analyzer 逐个服务端化。这批依赖更多 PG schema（wrong_questions / knowledge_points 等是否有列要先核实），建议按「读多写少」顺序：先列表类读命令，再写入类，最后导出/报告类（可在服务端生成文件流）。
+核实结论：**导出/analyzer 已通过 `GradeStore` 端口走服务端**（`load_grade_snapshot` 里的 HttpGradeStore），无需再迁。真正待迁的是错题库/复习/知识点/评语/heatmap，PG 缺 5 张表。
 
-**验收**：CP 模式下所有命令都不再读 hw.db（用测试 hook 统计 SQL 来源断言）。
+拆为两个子里程碑：
 
-### 阶段 D — 收尾与清理
+- **C1（已实施）**：知识点树 3 命令 + 教师评语 2 命令。新建 `knowledge_points` / `teacher_comments` 表（含唯一键），DFS 算法在 PG 侧等价实现（与 SQLite 版同源）。
+- **C2（已实施）**：错题库 5 命令。新建 `wrong_questions` / `kp_mastery` / `review_schedule` 三表；掌握度聚合与热力图组装抽到 `mistake::aggregate` 纯函数（SQLite worker 与 PG handler 共用单一判定源）；BKT/SM-2 直接调 mistake 纯函数；补齐 delete_kp 三表引用检查。
 
-- 删除 `p2p_runtime` 模块、`hw-p2p` 依赖（若桌面端不再需要）、`ensure_local_shadow_user`、影子账号相关代码。
-- 保留单机模式的完整 P2P 能力（未配 HUB_API_URL 时一切照旧）。
-- 更新 `docs/` 与 README 的部署说明：C/S 模式只需 PG + hub-api，无需 P2P 端口/共享目录。
+**C1 验收（已通过）**：真 PG 测试 `kp_comment.rs` 覆盖 建根/建子 → DFS 顺序与 depth → 根节点重名 409（PG 的 UNIQUE 在 parent_id=NULL 时不生效，靠显式查重）→ 有子节点拒删 → 评语越权 403 → 写入/覆盖/清空语义。
+
+**C2 验收（已通过）**：真 PG 测试 `mistake_pipeline.rs` 覆盖 录错题事务（三表同写）→ 掌握度聚合（父=子加权、attempts 汇总、concept≥3 系统性薄弱）→ 复习队列（day 预览参数）→ 重做（SM-2 间隔 + BKT 上调 + 错题回写）→ 热力图（列/格/错因分布）→ delete_kp 引用 409 → 越权 403。
+
+**阶段 C 完成后的状态**：CP 模式下 班级/学生/作业/提交/预警/知识点/评语/错题/复习/热力图 全部由 PG 承载；导出/analyzer 早已走 GradeStore 端口。剩余未服务端化的 teacher_id 依赖已清零（阶段 D 删影子账号即可）。
+
+### 阶段 D — 收尾与清理（已实施）
+
+- ✅ **统一开关**：删除 `GradeSource` 与 `HUB_GRADE_SOURCE`，`AppState.mode: Local | Server` 由 `HUB_API_URL` 单一决定，`use_server_backend()` 读 `mode`。删掉「认证在服务端、数据在本地」这条分裂路径。
+- ✅ **删影子账号**：删除 `ensure_local_shadow_user` 及全部本地教师行写入；服务端 login/register 响应带 `userId`（PG `users.id`），SDK 以独立字段 `pg_user_id` 保存，桌面直接用它当 `UserDto.id`。
+- ✅ **`get_correction_summary` 服务端化**：用已有 `submissions` 数据在 PG 侧聚合（`COUNT(*) FILTER (WHERE ...)` 替代 SQLite 的 `SUM(CASE WHEN ...)`）。
+- ✅ **PDF 导出适配 C/S**：新增 `materialize_class_for_report`——把服务端班级数据搬进**内存 SQLite**（用 core 自己的 `init_db_at` 迁移建表），再调同一份 `facade::export_pdf`。**搬数据而不是搬算法**，两端共用渲染代码、零漂移。保存逻辑抽成 `save_pdf_via_dialog` 供 xlsx/pdf 共用。
+- ❌ **不删 `p2p_runtime` / `hw-p2p`**：原方案此处自相矛盾（既说"删除模块"又说"保留单机模式完整 P2P 能力"）。核实结论是**不能删**——单机模式（未配 `HUB_API_URL`）的 P2P 同步是产品立足点，未配 URL 的用户完全依赖它。P2P 在 C/S 模式下改为**停用**（阶段 A：跳过启动、`p2p_status` 返回 `state="server"`、`p2p_cmd_tx` 返回明确错误），代码保留不动。
+- ✅ 更新 `docs/` 与 README 的部署说明：C/S 模式只需 PG + hub-api，无需 P2P 端口/共享目录。
+
+**D 阶段落地后的 C/S 形态**：PG 是唯一权威库，hw.db 在 C/S 模式下不承载任何业务数据；单机模式 hw.db + P2P 完全照旧；两端都跑同一份领域算法（`homework_core::mistake`），只是数据来源不同。
 
 ## 5. 数据归属原则（写进代码注释）
 
-1. **PG 是 C/S 模式的唯一权威数据源**。hw.db 在 CP 模式下不承载业务数据，仅保留登录影子账号（阶段 B 后连它也不需要）。
+1. **PG 是 C/S 模式的唯一权威数据源**。hw.db 在 CP 模式下不承载业务数据，也不再写影子教师账号（阶段 D 起彻底不需要）。
 2. **单机模式：本地 hw.db + P2P 照旧**，两大功能互不干扰。
 3. **禁止双写**：任何命令只能走一条路径，不允许"先写本地再同步服务端"——那正是分裂的根源。
 4. **身份统一**：CP 模式的 JWT sub = PG users.username（已实现）；服务端所有归属校验都从 JWT 推导 teacher_id，绝不信任请求体。
@@ -116,7 +138,7 @@ hub-sdk 补对应 8 个方法；桌面 9 个命令加 `if mode == Server` 分支
 
 - ❌ 不把 libp2p/gossipsub 搬到服务端——PG 已解决跨机共享，服务端 P2P 无意义。
 - ❌ 不做"本地+服务端双写"降级——静默分裂比明确报错更危险。
-- ❌ 不在阶段 A/B 删除单机 P2P——未配 HUB_API_URL 的用户完全依赖它。
+- ❌ 不在阶段 A/B 删除单机 P2P——未配 HUB_API_URL 的用户完全依赖它。**同理，阶段 D 也不删 `p2p_runtime` 模块**（原方案此处自相矛盾，已修正）。
 - ❌ 不在本次做数据自动迁移——沿用显式 CLI，避免"登录后数据突然不见了"。
 
 ## 8. 建议执行顺序

@@ -27,7 +27,7 @@ async fn source_pool() -> Result<SqlitePool> {
         "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, display_name TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE classes (id INTEGER PRIMARY KEY AUTOINCREMENT, teacher_id INTEGER NOT NULL, name TEXT NOT NULL, semester TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE students (id INTEGER PRIMARY KEY AUTOINCREMENT, class_id INTEGER NOT NULL, student_number TEXT NOT NULL, name TEXT NOT NULL, UNIQUE(class_id,student_number))",
-        "CREATE TABLE assignments (id INTEGER PRIMARY KEY AUTOINCREMENT, class_id INTEGER NOT NULL, date TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+        "CREATE TABLE assignments (id INTEGER PRIMARY KEY AUTOINCREMENT, class_id INTEGER NOT NULL, date TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, exam_type TEXT NOT NULL DEFAULT 'regular', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE submissions (id INTEGER PRIMARY KEY AUTOINCREMENT, assignment_id INTEGER NOT NULL, student_id INTEGER NOT NULL, status TEXT NOT NULL DEFAULT '未交', score TEXT, correction_status TEXT NOT NULL DEFAULT '无需订正', wrong_questions TEXT, grade_level TEXT, hub_synced INTEGER NOT NULL DEFAULT 0, UNIQUE(assignment_id,student_id))",
     ] {
         sqlx::query(stmt).execute(&pool).await?;

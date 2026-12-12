@@ -24,6 +24,9 @@ pub struct AuthIdentity {
     pub role: String,
     pub subjects: Vec<String>,
     pub class_ids: Vec<String>,
+    /// 业务库里的用户主键（PG 模式 = users.id；中枢库模式 = None）。
+    /// 桌面端 CP 登录用它当 UserDto.id，替代历史上的「本地影子账号 id」。
+    pub user_id: Option<i32>,
 }
 
 /// 当前是否处于 PG 认证模式（配了 PG 业务库）。
@@ -42,13 +45,13 @@ pub async fn authenticate(
         Some(BusinessDb::Pg(pool)) => {
             // role 一并取出：require_admin 守卫按 JWT claim 比对（middleware::guard）。
             // 列由 pg_schema::ensure_user_role 保证存在；仍做解析容错，避免脏数据让登录 500。
-            let row: Option<(String, String)> = sqlx::query_as(
-                "SELECT password_hash, role FROM users WHERE username = $1",
+            let row: Option<(i32, String, String)> = sqlx::query_as(
+                "SELECT id, password_hash, role FROM users WHERE username = $1",
             )
             .bind(username)
             .fetch_optional(pool)
             .await?;
-            let Some((hash, role_raw)) = row else {
+            let Some((uid, hash, role_raw)) = row else {
                 return Ok(None);
             };
             // bcrypt 校验失败（口令错）与哈希损坏都按认证失败处理，不回显原因（§6）。
@@ -62,6 +65,7 @@ pub async fn authenticate(
                 role: role.as_str().to_string(),
                 subjects: vec![],
                 class_ids: vec![],
+                user_id: Some(uid),
             }))
         }
         _ => {
@@ -76,6 +80,7 @@ pub async fn authenticate(
                 role: user.role.as_str().to_string(),
                 subjects: user.subjects,
                 class_ids: user.class_ids,
+                user_id: None,
             }))
         }
     }
@@ -95,7 +100,7 @@ pub async fn register(
     username: &str,
     password: &str,
     display_name: &str,
-) -> Result<String, RegisterError> {
+) -> Result<(String, Option<i32>), RegisterError> {
     match state.business.as_ref() {
         Some(BusinessDb::Pg(pool)) => {
             let exists: bool =
@@ -109,14 +114,14 @@ pub async fn register(
             }
             let hash = bcrypt::hash(password, bcrypt::DEFAULT_COST)
                 .map_err(|_| RegisterError::Storage)?;
-            sqlx::query(
+            let row: (i32,) = sqlx::query_as(
                 "INSERT INTO users (username, password_hash, display_name, role)
-                 VALUES ($1,$2,$3,'Teacher')",
+                 VALUES ($1,$2,$3,'Teacher') RETURNING id",
             )
             .bind(username)
             .bind(&hash)
             .bind(display_name)
-            .execute(pool)
+            .fetch_one(pool)
             .await
             .map_err(|e| {
                 // 并发下唯一键冲突归为“已存在”，其余归存储异常。
@@ -127,7 +132,7 @@ pub async fn register(
                 }
                 RegisterError::Storage
             })?;
-            Ok(username.to_string())
+            Ok((username.to_string(), Some(row.0)))
         }
         _ => {
             if state
@@ -153,7 +158,7 @@ pub async fn register(
                 .create_user(&user)
                 .await
                 .map_err(|_| RegisterError::Storage)?;
-            Ok(user.id)
+            Ok((user.id, None))
         }
     }
 }
