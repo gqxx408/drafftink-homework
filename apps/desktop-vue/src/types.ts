@@ -301,8 +301,8 @@ export interface TeacherCommentDto {
 
 // ── P2P 同事同步（与 Rust `P2pStatusDto` / `PeerDto` 对应）──
 
-/** P2P 状态：off=未启动（未登录或 HW_P2P=0）/ starting=装配中 / on=就绪 / error=降级单机。 */
-export type P2pState = 'off' | 'starting' | 'on' | 'error'
+/** P2P 状态：off=未启动（未登录或 HW_P2P=0）/ starting=装配中 / on=就绪 / error=降级单机 / server=C/S 模式由服务端共享，P2P 停用。 */
+export type P2pState = 'off' | 'starting' | 'on' | 'error' | 'server'
 
 /** 一位已信任同事（peers.json 的一行）。 */
 export interface PeerDto {
