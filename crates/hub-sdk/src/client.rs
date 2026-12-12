@@ -11,6 +11,7 @@ use hub_core::models::{
 use hub_core::rules::WarningRule;
 
 /// 校本数据流通中枢的 REST 客户端。
+#[derive(Clone)]
 pub struct HubClient {
     base_url: String,
     token: Arc<Mutex<String>>,
@@ -28,6 +29,17 @@ impl HubClient {
             user_id: Arc::new(Mutex::new(String::new())),
             client: Client::new(),
         }
+    }
+
+    /// 服务基地址（已去掉尾部 `/`）。供实现端口的 driver 拼路径用。
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// 底层 HTTP 客户端（共享，含 rustls 栈）。driver 用它发端口专属请求，
+    /// 避免把 `HubClient` 变成包办一切的上帝对象。
+    pub fn http_client(&self) -> &Client {
+        &self.client
     }
 
     /// 当前使用的 token。
@@ -62,13 +74,40 @@ impl HubClient {
             .as_str()
             .ok_or_else(|| anyhow!("login response missing token"))?
             .to_string();
-        *self.token.lock().unwrap() = token.clone();
-        // 解析 JWT 载荷中的 sub 作为当前用户 id（仅读取声明，不校验签名）。
-        let uid = claims_from_token_unverified(&token)
+        self.adopt_token(&token);
+        Ok(token)
+    }
+
+    /// 开放注册并保存返回的 JWT（注册即登录，与桌面单机体验一致）。
+    /// 服务端开放注册有频率限制；冲突/校验失败由 `error_for_status` 转成 Err。
+    pub async fn register(&self, username: &str, password: &str, display_name: &str) -> Result<String> {
+        let resp = self
+            .client
+            .post(format!("{}/api/auth/register", self.base_url))
+            .json(&serde_json::json!({
+                "username": username,
+                "password": password,
+                "displayName": display_name,
+            }))
+            .send()
+            .await?
+            .error_for_status()?;
+        let body: serde_json::Value = resp.json().await?;
+        let token = body["token"]
+            .as_str()
+            .ok_or_else(|| anyhow!("register response missing token"))?
+            .to_string();
+        self.adopt_token(&token);
+        Ok(token)
+    }
+
+    /// 保存 JWT 并从载荷读出 sub（仅读声明不校验签名——真正的校验在服务端中间件）。
+    fn adopt_token(&self, token: &str) {
+        *self.token.lock().unwrap() = token.to_string();
+        let uid = claims_from_token_unverified(token)
             .map(|c| c.sub)
             .unwrap_or_default();
         *self.user_id.lock().unwrap() = uid;
-        Ok(token)
     }
 
     /// 保存一条教师备注。
@@ -203,4 +242,83 @@ impl HubClient {
             .error_for_status()?;
         Ok(())
     }
+
+    // ─────────────────── C/S 写路径：服务端权威库 ───────────────────
+
+    /// 批量保存成绩（dirty 矩阵落库）。返回服务端归并后的格子数。
+    pub async fn save_submissions(
+        &self,
+        class_id: i32,
+        deltas: &[SubmissionDeltaWire],
+    ) -> Result<usize> {
+        let resp = self
+            .request(Method::POST, &format!("/api/classes/{class_id}/submissions"))
+            .json(deltas)
+            .send()
+            .await?
+            .error_for_status()?;
+        let body: serde_json::Value = resp.json().await?;
+        Ok(body["saved"].as_u64().unwrap_or(0) as usize)
+    }
+
+    /// 读服务端权威预警（C/S 模式预警页数据源）。
+    pub async fn class_warnings(&self, class_id: i32) -> Result<Vec<WarningWire>> {
+        let resp = self
+            .request(Method::GET, &format!("/api/classes/{class_id}/warnings"))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(resp.json().await?)
+    }
+
+    /// 导入名单（xlsx 字节流），返回 added/updated/failed 报告。
+    pub async fn import_students(
+        &self,
+        class_id: i32,
+        xlsx: &[u8],
+    ) -> Result<ImportReportWire> {
+        let resp = self
+            .request(
+                Method::POST,
+                &format!("/api/classes/{class_id}/students/import"),
+            )
+            .header("content-type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            .body(xlsx.to_vec())
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(resp.json().await?)
+    }
+}
+
+/// 成绩格子的单次修改（与桌面端 `SubmissionDeltaDto` / 服务端 `SubmissionDeltaWire` 对齐）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmissionDeltaWire {
+    pub student_id: i32,
+    pub assignment_id: i32,
+    pub field: String,
+    pub value: Option<String>,
+}
+
+/// 一条服务端预警（与桌面端 `WarningDto` / 服务端 `WarningWire` 对齐）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WarningWire {
+    pub student_id: i32,
+    pub warning_id: String,
+    pub reason: String,
+    pub severity: String,
+    pub status: String,
+    pub created_at: String,
+}
+
+/// 名单导入报告（与服务端 `ImportReportWire` 对齐）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportReportWire {
+    pub added: usize,
+    pub updated: usize,
+    pub failed: usize,
+    pub failed_rows: Vec<(String, String)>,
 }

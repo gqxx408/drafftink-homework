@@ -5,6 +5,7 @@ import { store } from '@/store'
 import {
   createAssignment,
   exportGradesXlsx,
+  exportGradesOds,
   exportSemesterPdf,
   getCorrectionSummary,
   getTeacherComment,
@@ -229,6 +230,41 @@ async function onRevealXlsx() {
   }
 }
 
+// ── 导出 ODS：十年归档用开放格式，与 Excel 共用同一份成绩矩阵 ──
+// 独立 loading 态：两种导出各有自己的对话框，共用一个标志会让按钮一起转圈。
+const odsExporting = ref(false)
+const odsMsg = ref('')
+const odsSavedPath = ref('')
+
+async function onExportOds() {
+  if (!isTauri) return
+  odsExporting.value = true
+  odsMsg.value = ''
+  odsSavedPath.value = ''
+  try {
+    const p = await exportGradesOds(store.classId)
+    if (p) {
+      odsMsg.value = `ODS 已保存：${p}`
+      odsSavedPath.value = p
+    } else {
+      odsMsg.value = '已取消导出'
+    }
+  } catch (e) {
+    odsMsg.value = `ODS 导出失败：${e}`
+  } finally {
+    odsExporting.value = false
+  }
+}
+
+async function onRevealOds() {
+  if (!odsSavedPath.value) return
+  try {
+    await revealPath(odsSavedPath.value)
+  } catch (e) {
+    odsMsg.value = `打不开所在目录：${e}`
+  }
+}
+
 // ── 学期总评 PDF 导出（整班一份多页）──
 // 独立 loading 态：PDF 渲染比 xlsx 慢（要排版 + 嵌中文字体），
 // 不复用 exporting，否则两个按钮会一起转圈、看不出在等哪个。
@@ -397,6 +433,14 @@ watch(
       </button>
       <button
         class="btn"
+        :disabled="odsExporting"
+        title="导出 ODF 1.2 开放格式成绩单，另存为时自带「导出说明」sheet，适合十年归档"
+        @click="onExportOds"
+      >
+        {{ odsExporting ? '导出中…' : '导出 ODS' }}
+      </button>
+      <button
+        class="btn"
         :disabled="pdfExporting || unsaved"
         :title="unsaved ? '有未保存的修改，请先保存再导出' : '导出整班学期总评 PDF（每生一页）'"
         @click="onExportPdf"
@@ -431,6 +475,18 @@ watch(
 
     <p v-if="editor.error" class="err">{{ editor.error }}</p>
     <p v-if="importMsg" class="imp-msg">{{ importMsg }}</p>
+    <!-- ODS 归档导出提示：保存成功后可点击「打开所在文件夹」直达文件 -->
+    <p v-if="odsMsg" class="imp-msg">
+      {{ odsMsg }}
+      <button
+        v-if="odsSavedPath"
+        class="link-btn"
+        title="在资源管理器中打开并选中该 ODS"
+        @click="onRevealOds"
+      >
+        打开所在文件夹
+      </button>
+    </p>
     <!-- 总评 PDF 导出提示：保存成功后可点击「打开所在文件夹」直达文件 -->
     <p v-if="pdfMsg" class="imp-msg">
       {{ pdfMsg }}

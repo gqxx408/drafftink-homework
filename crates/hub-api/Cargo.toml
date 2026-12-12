@@ -6,23 +6,30 @@ description = "校本数据流通中枢的 HTTP 服务端（axum + JWT + 动态�
 
 [dependencies]
 anyhow = "1"
+async-trait = "0.1"
 axum = "0.7"
+# PG 认证源直接校验 bcrypt 口令（dev-dep 里已有一份，生产代码也要用）
+bcrypt = "0.15"
 axum-extra = { version = "0.9", features = ["typed-header"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 hub-core = { workspace = true }
+# 服务端权威业务库：复用 homework-core 的 GradeStore driver（与桌面端同一份 SQL 语义）
+homework-core = { workspace = true }
+homework-ports = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
-sqlx = { version = "0.7", default-features = false, features = ["runtime-tokio-rustls", "sqlite"] }
+sqlx = { version = "0.7", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "postgres", "chrono"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
 tracing = "0.1"
 
 [dev-dependencies]
 # full_pipeline.rs（自 egui 桌面版迁入的中枢链路 e2e）：直连 hub-sdk 客户端 + 口令哈希
 hub-sdk = { workspace = true }
-bcrypt = "0.15"
 jsonwebtoken = "9" # 造攻击 token（错 secret/过期/篡改）以便正向验证鉴权逻辑
 serde_json = { workspace = true }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
+# write_paths.rs 造 xlsx 名单样本
+rust_xlsxwriter = "0.79"
 # L5（P2P 传输测试）预留：仅 JSON 特性，默认不打 native-tls/OpenSSL，避免引入系统 OpenSSL 依赖。
 reqwest = { version = "0.11", default-features = false, features = ["json"] }

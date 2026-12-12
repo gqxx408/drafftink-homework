@@ -23,6 +23,7 @@ export {
   deleteKnowledgePoint,
   getClassHeatmap,
   exportGradesXlsx,
+  exportGradesOds,
   exportSemesterPdf,
   revealPath,
   getTeacherComment,

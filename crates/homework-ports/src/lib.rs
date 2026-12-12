@@ -25,6 +25,8 @@ pub mod clock;
 pub mod dto;
 pub mod error;
 pub mod ffi;
+/// 成绩单读端口（`GradeStore`）：导出链从具体 driver 解耦的接缝
+pub mod grade;
 pub mod limits;
 pub mod logger;
 pub mod snapshot;
@@ -40,6 +42,9 @@ pub use dto::{
 };
 pub use error::{CoreError, CoreResult, Secret};
 pub use ffi::{Command, JobIdAllocator, JobOutcome};
+pub use grade::{
+    GradeAssignmentRow, GradeSnapshot, GradeStore, GradeStudentRow, GradeSubmissionRow,
+};
 pub use limits::{
     MAX_EVENT_BATCH, MAX_EVENT_TEXT_LEN, MAX_LIST_ITEMS, MAX_PAGE_LIMIT, MAX_RECORD_BYTES,
 };

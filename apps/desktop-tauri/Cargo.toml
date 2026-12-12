@@ -28,6 +28,12 @@ tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 # 阶段 0 抽出的 UI 无关内核（所有只读查询的业务逻辑都在 facade 里，本壳是薄封装）。
 homework-core = { workspace = true }
+# 端口层：成绩导出链通过 GradeStore trait 取数，为 C/S 换后端保留接缝。
+homework-ports = { workspace = true }
+# hub REST 客户端：双登录时取 JWT，供 HttpGradeStore 走服务端权威库。
+hub-sdk = { workspace = true }
+# 双登录降级路径记日志（hub 连不上时不影响本地登录）。
+tracing = "0.1"
 # 本地成绩分析仪内核（G9 切片：成绩表 → 单文件 HTML 报告；与 ga-cli 共用同一份实现）。
 ga-core = { workspace = true }
 anyhow = { workspace = true }
@@ -42,6 +48,9 @@ sqlx = { version = "0.7", features = ["sqlite", "runtime-tokio", "chrono"] }
 base64 = "0.22"
 # 成绩导出为可编辑 xlsx（与 dev 侧 smoke 造样本同一 crate）。
 rust_xlsxwriter = "0.79"
+# 十年归档用的 ODS（ODF 1.2）：ODS 本质是 zip + XML，复用 rust_xlsxwriter
+# 已经拉进来的 zip 2.x（features 与其对齐），不引入新的传递依赖。
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
 # 导出文件名 / 备份快照名的本地时间戳。
 chrono = { version = "0.4", features = ["std", "clock"] }
 # ── P2P 同事同步（节点生命周期接进 Tauri，见 src/p2p_runtime.rs）──

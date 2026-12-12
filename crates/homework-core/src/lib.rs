@@ -24,6 +24,8 @@ pub mod backup;
 pub mod commands;
 pub mod config;
 pub mod db;
+/// `GradeStore` 的 sqlx driver：成绩单读路径从具体存储解耦的本地实现
+pub mod grade_store;
 pub mod hub;
 pub mod mistake;
 pub mod p2p;

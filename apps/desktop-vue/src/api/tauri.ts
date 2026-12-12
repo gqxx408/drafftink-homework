@@ -270,6 +270,20 @@ export async function exportGradesXlsx(classId: number): Promise<string | null> 
 }
 
 /**
+ * 导出某班成绩为 ODS（ODF 1.2 / ISO/IEC 26300）——十年归档推荐格式。
+ *
+ * 与 `exportGradesXlsx` 共用后端同一份成绩矩阵，单元格逐格一致；
+ * ODS 额外带一个「导出说明」sheet 与归档元信息，数值成绩可直接求和。
+ * 同样弹原生「另存为」，取消 = `null`（未落盘）。
+ *
+ * @returns 保存路径；用户在对话框里点「取消」时返回 `null`。
+ */
+export async function exportGradesOds(classId: number): Promise<string | null> {
+  if (!isTauri) throw new Error('浏览器预览模式不支持导出，请在桌面端使用')
+  return invoke('export_grades_ods', { classId })
+}
+
+/**
  * 导出某班学期总评 PDF（整班一份多页，每生一页），**弹原生「另存为」对话框让用户选位置**。
  *
  * 报告含：六维加权综合得分 +「超过了班内 xx% 的同学」百分位、期中/期末考试分数、

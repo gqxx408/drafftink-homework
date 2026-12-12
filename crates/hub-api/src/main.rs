@@ -85,6 +85,44 @@ async fn main() -> anyhow::Result<()> {
     let store: SharedStore = Arc::new(SqliteStore::new(pool));
     init_admin_user(store.clone()).await?;
 
+    // 业务权威库（C/S 迁移）：班级/学生/作业/提交的唯一权威副本。
+    // 与中枢库 school-hub.db 分库：账号/JWT/预警在中枢，业务数据在本库。
+    // 优先 HUB_PG_URL（生产 PG），否则 HUB_BUSINESS_DB_PATH（本地 SQLite 验证）。
+    // 两者都未配 → None → 成绩端点 503，不静默降级到空数据。
+    // 连接串只从环境变量读，口令不进代码/日志。
+    let business = if let Ok(url) = std::env::var("HUB_PG_URL").map(|s| s.trim().to_string()) {
+        if !url.is_empty() {
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(10)
+                .connect(&url)
+                .await
+                .map_err(|e| anyhow::anyhow!("PG 业务库连接失败：{}", e))?;
+            // 幂等补列（users.role 等）——让存量库/新库都具备 C/S 统一账号所需的列。
+            hub_api::pg_schema::ensure_all(&pool)
+                .await
+                .map_err(|e| anyhow::anyhow!("PG schema 补丁失败：{}", e))?;
+            tracing::info!("业务权威库：PostgreSQL（schema 补丁已应用）");
+            Some(hub_api::routes::BusinessDb::Pg(pool))
+        } else {
+            None
+        }
+    } else {
+        match std::env::var("HUB_BUSINESS_DB_PATH") {
+            Ok(p) if !p.trim().is_empty() => {
+                let url = format!("sqlite://{}", p.trim().trim_start_matches("sqlite://"));
+                Some(hub_api::routes::BusinessDb::Sqlite(
+                    homework_core::db::init_db_at(&url).await.map_err(|e| {
+                        anyhow::anyhow!("业务库初始化失败：{}", e)
+                    })?,
+                ))
+            }
+            _ => {
+                tracing::warn!("HUB_PG_URL / HUB_BUSINESS_DB_PATH 均未设置：成绩单端点返回 503");
+                None
+            }
+        }
+    };
+
     // 事件总线消费者：把事件聚合进 Store 并驱动规则引擎。
     let (bus, rx) = EventBus::new();
     {
@@ -94,7 +132,7 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    let app = routes::router(store, bus);
+    let app = routes::router_with_business(store, bus, business);
 
     // 监听地址（环境变量 HUB_ADDR，默认 127.0.0.1:8080）。
     // 用标准库 TcpListener 绑定并开启 SO_REUSEADDR 语义：

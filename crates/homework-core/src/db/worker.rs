@@ -1023,7 +1023,10 @@ pub(crate) fn parse_students_from_xlsx(path: &str) -> anyhow::Result<Vec<(String
 }
 
 /// 从 xlsx 字节流解析名单（门面 `import_students` 用，不落盘）。
-pub(crate) fn parse_students_from_xlsx_bytes(bytes: &[u8]) -> anyhow::Result<Vec<(String, String)>> {
+///
+/// 公开给服务端 hub-api 复用：C/S 迁移后导入名单可在服务端执行，
+/// 解析口径必须与桌面端**同一份**（表头识别/少列跳过），否则两端导入结果会漂移。
+pub fn parse_students_from_xlsx_bytes(bytes: &[u8]) -> anyhow::Result<Vec<(String, String)>> {
     let mut workbook: calamine::Xlsx<_> = calamine::Xlsx::new(Cursor::new(bytes))?;
     let sheet_name = workbook
         .sheet_names()

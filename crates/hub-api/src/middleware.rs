@@ -54,7 +54,9 @@ pub async fn auth_middleware(
     let Ok(claims) = claims else {
         return unauthorized();
     };
-    match state.store.user_exists(&claims.sub).await {
+    // 认证源与登录一致：PG 模式查 PG.users.username，中枢库模式查 user_exists。
+    // 两边不同源时会把「PG 登录发的 sub」拿去中枢库查而误拒，故必须与 auth_source 同源。
+    match crate::auth_source::principal_exists(&state, &claims.sub).await {
         Ok(true) => {
             req.extensions_mut().insert(claims);
             next.run(req).await

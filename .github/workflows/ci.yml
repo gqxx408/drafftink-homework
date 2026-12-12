@@ -96,6 +96,8 @@ jobs:
           cache-dependency-path: apps/desktop-vue/package-lock.json
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -116,6 +118,9 @@ jobs:
         run: |
           npm ci --prefix apps/desktop-vue
           npm run build --prefix apps/desktop-vue
+
+      - name: Rust workspace clippy（release）
+        run: cargo clippy --workspace --all-targets --release -- -D warnings
 
       - name: Rust workspace 测试（release）
         run: cargo test --workspace --release

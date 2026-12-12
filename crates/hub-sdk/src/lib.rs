@@ -2,8 +2,11 @@
 //!
 //! 校本教学套件的 REST 客户端 SDK，封装对 hub-api 的全部调用，供各子套件集成。
 pub mod client;
+/// `GradeStore` 的 HTTP driver：C/S 架构里客户端读成绩单的实现
+pub mod grade_store;
 
-pub use client::HubClient;
+pub use client::{HubClient, ImportReportWire, SubmissionDeltaWire, WarningWire};
+pub use grade_store::HttpGradeStore;
 
 use anyhow::Result;
 use hub_core::models::{Subject, TeacherNote, UserId, Visibility};

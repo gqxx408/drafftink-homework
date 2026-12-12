@@ -80,6 +80,8 @@ homework-domain = { path = "crates/homework-domain" }
 ga-core = { path = "crates/ga-core" }
 # 本地题库内核（录入/去重/CTT 回写闭环/组卷）；itembank-cli 与将来的桌面端共用。
 itembank-core = { path = "crates/itembank-core" }
+# 跨产品契约（DTO/事件/错误码）：drafftink 产品线共享，位于工作区根目录。
+drafftink-contracts = { path = "../drafftink-contracts" }
 
 # 版本在各成员间本就一致的"无特征分歧"依赖，顺手收拢。
 # 注意：tokio / serde / chrono / sqlx **没有**收拢——它们各成员的 feature

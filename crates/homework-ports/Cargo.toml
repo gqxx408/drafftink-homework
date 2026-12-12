@@ -20,3 +20,5 @@ async-trait = "0.1"
 # 对 .so 体积不划算（提示词 §8 要求测 APK/HAP 增量体积），而中国 1991 年后无夏令时，
 # UTC+8 是精确值。见 clock.rs 的BusinessTz。
 chrono = { version = "0.4", features = ["std"] }
+# 跨产品契约：FileRef / EventEnvelope / 稳定错误码（零 I/O、零 FFI）。
+drafftink-contracts = { workspace = true }

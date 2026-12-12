@@ -12,11 +12,12 @@
 //! - 涉及具体班级的写入（新建作业 / 导入名单 / 删班）落库前先 `assert_class_owner`，
 //!   越权（班级不属于当前账号）直接挡下，保证多教师数据隔离。
 
+use std::collections::HashMap;
 use std::str::FromStr;
 
 use homework_core::commands::facade;
 use homework_core::commands::{HubCommand, HubSyncItem};
-use homework_core::db::models::{ExamType, User, WrongQuestion};
+use homework_core::db::models::{ExamType, WrongQuestion};
 use homework_core::mistake::{ClassHeatmap, KpMasteryView, RedoResult, ReviewItem};
 use serde::Serialize;
 use sqlx::SqlitePool;
@@ -24,6 +25,7 @@ use std::sync::{Arc, Mutex};
 use tauri::Manager;
 use tauri::State;
 
+mod grades_ods;
 mod p2p_runtime;
 
 /// 跨进程单例：持有 homework-core 的连接池 + 当前登录教师（内存会话态，进程级）。
@@ -37,6 +39,34 @@ struct AppState {
     /// P2P 节点生命周期（登录后启动；未就绪时单机模式照常可用）。
     /// 用 `Arc` 是因为启动 P2P 的后台任务要回写这个槽位，而 `State` 只能借用。
     p2p: Arc<Mutex<p2p_runtime::P2pSlot>>,
+    /// hub REST 会话（双登录成功后写入）。`HubClient` 内部持 token，可共享 clone。
+    /// `None` = 未连 hub / 登录失败降级，此时 grade_source=http 会自动回落本地。
+    hub_client: Arc<Mutex<Option<hub_sdk::HubClient>>>,
+    /// 成绩单读源：`local`(默认，读 hw.db) / `http`(读服务端权威库)。
+    /// 由 `HUB_GRADE_SOURCE` 启动时读一次，运行期不变。
+    grade_source: GradeSource,
+}
+
+/// 成绩单读源配置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GradeSource {
+    Local,
+    Http,
+}
+
+impl GradeSource {
+    /// 从环境变量解析；`http` 之外一律 Local，拼错配置不该让应用起不来。
+    fn from_env() -> Self {
+        Self::parse(std::env::var("HUB_GRADE_SOURCE").ok().as_deref())
+    }
+
+    /// 纯解析函数（可单测）：只认 `http`/`HTTP`，其余（含拼错）回落 Local。
+    fn parse(raw: Option<&str>) -> Self {
+        match raw {
+            Some("http") | Some("HTTP") => GradeSource::Http,
+            _ => GradeSource::Local,
+        }
+    }
 }
 
 /// 登录会话里保存的精简教师信息（不缓存 `password_hash`，避免泄漏）。
@@ -167,15 +197,50 @@ fn current_teacher_id(state: &State<'_, AppState>) -> Result<i32, String> {
         .map(|u| u.id)
 }
 
-fn to_user_dto(u: &User) -> UserDto {
-    UserDto {
-        id: u.id,
-        username: u.username.clone(),
-        display_name: u.display_name.clone(),
-    }
+// ───────────────────────────── 鉴权命令 ─────────────────────────────
+
+/// CP（C/S）模式：配了 HUB_API_URL 就走 hub/PG 认证，不再查本地 hw.db。
+fn is_cp_mode() -> bool {
+    std::env::var("HUB_API_URL")
+        .ok()
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
 }
 
-// ───────────────────────────── 鉴权命令 ─────────────────────────────
+/// CP 登录后在本地 hw.db 建/取一个与 PG username 同名的「影子账号」，
+/// 只为了给尚未服务端化的本地命令（加作业/预警/报告等）提供 i32 teacher_id。
+/// 密码是随机占位串——本地库永远不能用它登录，避免「用 PG 密码开本地后门」。
+async fn ensure_local_shadow_user(pool: &sqlx::SqlitePool, username: &str) -> Result<i32, String> {
+    if let Some(id) = sqlx::query_scalar::<_, i32>("SELECT id FROM users WHERE username = ?")
+        .bind(username)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(id);
+    }
+    let placeholder = hub_core::new_id("shadow"); // 随机串，无人知道明文 → 本地无法登录此账号
+    let hash = hub_core::auth::hash_password(&placeholder).map_err(|e| e.to_string())?;
+    sqlx::query_scalar::<_, i32>(
+        "INSERT INTO users (username, password_hash, display_name) VALUES (?, ?, ?) RETURNING id",
+    )
+    .bind(username)
+    .bind(&hash)
+    .bind(username)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| format!("建立本地影子账号失败：{e}"))
+}
+
+/// 当前是否走服务端权威库写/读路径。
+/// 条件：`HUB_GRADE_SOURCE=http` 且已建立 hub 会话（有 JWT）。
+/// 否则一律本地——单机/降级路径必须照常可用。
+fn use_server_backend(state: &AppState) -> Option<hub_sdk::HubClient> {
+    if state.grade_source != GradeSource::Http {
+        return None;
+    }
+    state.hub_client.lock().unwrap().clone()
+}
 
 #[tauri::command(rename_all = "camelCase")]
 async fn login(
@@ -183,17 +248,44 @@ async fn login(
     username: String,
     password: String,
 ) -> Result<UserDto, String> {
-    let user = facade::login_user(&state.pool, &username, &password)
-        .await
-        .map_err(|e| e.to_string())?;
-    let dto = to_user_dto(&user);
+    let (id, login_name, display_name) = if is_cp_mode() {
+        // CP 模式：认证源是 PG（经 hub-api），本地 hw.db 不参与认证。
+        // hub 登录失败直接报错——配了 hub 却让本地登进去，会静默降级成单机数据，
+        // 与用户看到的「已登录」不一致（比降级读更危险）。
+        let client = hub_sdk::HubClient::new(
+            std::env::var("HUB_API_URL").unwrap().trim().trim_end_matches('/'),
+            "",
+        );
+        client
+            .login(&username, &password)
+            .await
+            .map_err(|e| format!("服务端登录失败：{e}"))?;
+        *state.hub_client.lock().unwrap() = Some(client.clone());
+        // JWT sub 就是 PG username；用它对齐本地影子账号拿 i32 id。
+        let sub = client.current_user_id();
+        let name = if sub.is_empty() { username.clone() } else { sub };
+        let id = ensure_local_shadow_user(&state.pool, &name).await?;
+        (id, name.clone(), name)
+    } else {
+        // 单机模式：原本地 hw.db 认证不变。
+        let user = facade::login_user(&state.pool, &username, &password)
+            .await
+            .map_err(|e| e.to_string())?;
+        (user.id, user.username, user.display_name)
+    };
+
+    let dto = UserDto {
+        id,
+        username: login_name.clone(),
+        display_name: display_name.clone(),
+    };
     *state.current_user.lock().unwrap() = Some(LoggedInUser {
-        id: user.id,
-        username: user.username,
-        display_name: user.display_name.clone(),
+        id,
+        username: login_name,
+        display_name: display_name.clone(),
     });
     // 登录之后才启动 P2P：节点要向同事自报姓名（见 p2p_runtime 模块头）。
-    start_p2p(&state, &user.display_name);
+    start_p2p(&state, &display_name);
     Ok(dto)
 }
 
@@ -204,22 +296,47 @@ async fn register(
     password: String,
     display_name: String,
 ) -> Result<UserDto, String> {
-    let user = facade::register_user(&state.pool, &username, &password, &display_name)
-        .await
-        .map_err(|e| e.to_string())?;
-    let dto = to_user_dto(&user);
+    let (id, login_name, display_name) = if is_cp_mode() {
+        // CP 模式：账号建在服务端 PG（注册即登录），本地只留同名影子账号拿 i32 id。
+        let client = hub_sdk::HubClient::new(
+            std::env::var("HUB_API_URL").unwrap().trim().trim_end_matches('/'),
+            "",
+        );
+        client
+            .register(&username, &password, &display_name)
+            .await
+            .map_err(|e| format!("服务端注册失败：{e}"))?;
+        *state.hub_client.lock().unwrap() = Some(client.clone());
+        let sub = client.current_user_id();
+        let name = if sub.is_empty() { username.clone() } else { sub };
+        let id = ensure_local_shadow_user(&state.pool, &name).await?;
+        (id, name.clone(), name)
+    } else {
+        let user = facade::register_user(&state.pool, &username, &password, &display_name)
+            .await
+            .map_err(|e| e.to_string())?;
+        (user.id, user.username, user.display_name)
+    };
+
+    let dto = UserDto {
+        id,
+        username: login_name.clone(),
+        display_name: display_name.clone(),
+    };
     *state.current_user.lock().unwrap() = Some(LoggedInUser {
-        id: user.id,
-        username: user.username,
-        display_name: user.display_name.clone(),
+        id,
+        username: login_name,
+        display_name: display_name.clone(),
     });
-    start_p2p(&state, &user.display_name);
+    start_p2p(&state, &display_name);
     Ok(dto)
 }
 
 #[tauri::command(rename_all = "camelCase")]
 async fn logout(state: State<'_, AppState>) -> Result<(), String> {
     *state.current_user.lock().unwrap() = None;
+    // 清 hub 会话：下次登录必须用新口令重新认证，避免沿用旧 JWT。
+    *state.hub_client.lock().unwrap() = None;
     Ok(())
 }
 
@@ -327,6 +444,35 @@ async fn get_warnings(
     class_id: i32,
     subject: Option<String>,
 ) -> Result<Vec<WarningDto>, String> {
+    // C/S 模式：预警由服务端在写成绩时重算并落 PG，桌面只读服务端缓存。
+    // 注意服务端端点是「按班读全部学科」，科目筛选在桌面做（与本地 get_warnings
+    // 传 subject 触发重算的语义不同——服务端重算已由写路径负责，读不应再改数据）。
+    if let Some(client) = use_server_backend(&state) {
+        let rows = client
+            .class_warnings(class_id)
+            .await
+            .map_err(|e| format!("服务端读取预警失败：{e}"))?;
+        return Ok(rows
+            .into_iter()
+            .filter(|w| {
+                // 服务端 warning_id 形如 `p2p-...-{subject}-{kind}`，按学科名筛选。
+                // subject 与预警 reason 里的学科标签一致时保留；None 全收。
+                subject.as_ref().is_none_or(|s| {
+                    let s = homework_core::subject::canon(s);
+                    w.warning_id.contains(&s)
+                })
+            })
+            .map(|w| WarningDto {
+                student_id: w.student_id,
+                warning_id: w.warning_id,
+                reason: w.reason,
+                severity: w.severity,
+                status: w.status,
+                created_at: w.created_at,
+            })
+            .collect());
+    }
+
     let teacher_id = current_teacher_id(&state)?;
     facade::assert_class_owner(&state.pool, teacher_id, class_id)
         .await
@@ -355,6 +501,28 @@ async fn save_submissions_bulk(
     deltas: Vec<SubmissionDeltaDto>,
 ) -> Result<(), String> {
     let teacher_id = current_teacher_id(&state)?;
+
+    // 服务端权威路径（C/S）：JWT 由 HubClient 注入，归属由服务端按 claims 校验，
+    // 不在本地重复 assert；落库在服务端，故**不做本地 P2P 广播**——
+    // 单机模式下 bcast 的是「本地刚落的分数」，C/S 模式下本地库没有这些数据，
+    // 广播出去等于把未落库的内容发给同事（顺序语义反了）。
+    if let Some(client) = use_server_backend(&state) {
+        let wire: Vec<hub_sdk::SubmissionDeltaWire> = deltas
+            .into_iter()
+            .map(|d| hub_sdk::SubmissionDeltaWire {
+                student_id: d.student_id,
+                assignment_id: d.assignment_id,
+                field: d.field,
+                value: d.value,
+            })
+            .collect();
+        client
+            .save_submissions(class_id, &wire)
+            .await
+            .map_err(|e| format!("服务端保存成绩失败：{e}"))?;
+        return Ok(());
+    }
+
     facade::assert_class_owner(&state.pool, teacher_id, class_id)
         .await
         .map_err(|e| e.to_string())?;
@@ -439,9 +607,12 @@ async fn import_students_file(
     class_id: i32,
 ) -> Result<Option<XlsxImportReportDto>, String> {
     let teacher_id = current_teacher_id(&state)?;
-    facade::assert_class_owner(&state.pool, teacher_id, class_id)
-        .await
-        .map_err(|e| e.to_string())?;
+    // 服务端模式下归属由服务端按 JWT 校验（本地库可能没有这个班，不能在此误拒）。
+    if use_server_backend(&state).is_none() {
+        facade::assert_class_owner(&state.pool, teacher_id, class_id)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
 
     let picked = tauri_plugin_dialog::DialogExt::dialog(&app)
         .file()
@@ -458,6 +629,23 @@ async fn import_students_file(
         .map_err(|e| format!("无法解析所选文件：{e}"))?;
     let bytes =
         std::fs::read(&path).map_err(|e| format!("读取名单失败（{}）：{e}", path.display()))?;
+
+    // 服务端权威路径：名单字节直发服务端，解析与落库都在服务端（同一份解析口径）。
+    if let Some(client) = use_server_backend(&state) {
+        let report = client
+            .import_students(class_id, &bytes)
+            .await
+            .map_err(|e| format!("服务端导入名单失败：{e}"))?;
+        return Ok(Some(XlsxImportReportDto {
+            added: report.added,
+            updated: report.updated,
+            failed: report.failed,
+            failed_rows: report.failed_rows.into_iter().map(|(n, v)| FailedRowDto {
+                student_number: n,
+                name: v,
+            }).collect(),
+        }));
+    }
 
     let report = facade::import_students(&state.pool, class_id, &bytes)
         .await
@@ -663,6 +851,99 @@ fn default_file_name(prefix: &str, class_name: &str, ext: &str) -> String {
     )
 }
 
+/// 读成绩单快照：通过 `GradeStore` 端口取数，与具体存储（本地 SQLite / 将来 HTTP）解耦。
+///
+/// C/S 迁移第一步的关键接缝：命令层不再认 `SqlitePool` 的查询细节，只认端口。
+/// driver 按**当前登录态**每次现造，不缓存归属结论——数据库可能被另一个进程改动，
+/// 缓存的「已验证」会过期。越权/未登录的错误由端口以稳定 `CoreError` 返回。
+async fn load_grade_snapshot(
+    state: &State<'_, AppState>,
+    class_id: i32,
+) -> Result<(String, Vec<String>, Vec<Vec<String>>), String> {
+    use homework_ports::grade::GradeStore;
+
+    let teacher_id = current_teacher_id(state)?;
+
+    // 注入点：按配置 + 会话现造 driver，调用方（下方矩阵构造）完全不认具体类型。
+    // 降级纪律：配了 http 但没连上 hub（登录失败/未登录）→ 回落本地，不让导出卡死。
+    let store: Box<dyn GradeStore> = match state.grade_source {
+        GradeSource::Http => match state.hub_client.lock().unwrap().as_ref() {
+            Some(client) => Box::new(hub_sdk::HttpGradeStore::new(std::sync::Arc::new(
+                client.clone(),
+            ))),
+            None => {
+                tracing::warn!("grade_source=http 但无 hub 会话，回落本地库");
+                Box::new(homework_core::grade_store::SqliteGradeStore::new(
+                    state.pool.clone(),
+                    teacher_id,
+                ))
+            }
+        },
+        GradeSource::Local => Box::new(homework_core::grade_store::SqliteGradeStore::new(
+            state.pool.clone(),
+            teacher_id,
+        )),
+    };
+    let snapshot = store
+        .grade_snapshot(class_id)
+        .await
+        .map_err(|e| e.message())?;
+
+    // 把端口快照压成「表头 + 每生一行」的字符串矩阵。
+    // 单元格口径与旧 xlsx 完全一致：分数照抄；无分且非「已交」写状态原文；其余留空。
+    let sub_map: HashMap<(i32, i32), _> = snapshot
+        .submissions
+        .iter()
+        .map(|s| ((s.student_id, s.assignment_id), s))
+        .collect();
+    let mut headers = vec!["学号".to_string(), "姓名".to_string()];
+    for a in &snapshot.assignments {
+        headers.push(format!("{} {}", a.date, a.title));
+    }
+    let mut rows = Vec::with_capacity(snapshot.students.len());
+    for st in &snapshot.students {
+        let mut row = vec![st.student_number.clone(), st.name.clone()];
+        for a in &snapshot.assignments {
+            let cell = match sub_map.get(&(st.id, a.id)) {
+                Some(sub) => match sub.score.as_deref() {
+                    Some(s) if !s.trim().is_empty() => s.to_string(),
+                    // 不发明缩写——缺交判定本就该结构化，状态原文才是档案口径
+                    _ if sub.status != "已交" => sub.status.clone(),
+                    _ => String::new(),
+                },
+                None => String::new(),
+            };
+            row.push(cell);
+        }
+        rows.push(row);
+    }
+    Ok((snapshot.class_name, headers, rows))
+}
+
+/// 先渲染字节、再弹「另存为」：让老师在等待期间就能选好位置，
+/// 也避免选了路径才发现没有数据、留下一个空文件。两条导出链都遵守这个顺序。
+fn pick_export_path(
+    app: &tauri::AppHandle,
+    default_name: &str,
+    default_dir: &std::path::Path,
+    label: &str,
+    ext: &str,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(target) = tauri_plugin_dialog::DialogExt::dialog(app)
+        .file()
+        .set_file_name(default_name)
+        .set_directory(default_dir)
+        .add_filter(label, &[ext])
+        .blocking_save_file()
+    else {
+        return Ok(None); // 用户取消：不落盘、不留下半成品
+    };
+    let path = target
+        .into_path()
+        .map_err(|e| format!("无法解析所选路径：{e}"))?;
+    Ok(Some(path))
+}
+
 /// 导出某班成绩为可编辑 xlsx：行=学生（学号/姓名），列=每次作业；
 /// 分数照抄，未交/请假等无分格子写状态原文。
 ///
@@ -675,68 +956,26 @@ async fn export_grades_xlsx(
     class_id: i32,
 ) -> Result<Option<String>, String> {
     use rust_xlsxwriter::Workbook;
-    use std::collections::HashMap;
 
-    let teacher_id = current_teacher_id(&state)?;
-    facade::assert_class_owner(&state.pool, teacher_id, class_id)
-        .await
-        .map_err(|e| e.to_string())?;
-    let students = facade::list_students(&state.pool, class_id)
-        .await
-        .map_err(|e| e.to_string())?;
-    let assignments = facade::list_assignments(&state.pool, class_id)
-        .await
-        .map_err(|e| e.to_string())?;
-    let subs = facade::get_submissions(&state.pool, class_id)
-        .await
-        .map_err(|e| e.to_string())?;
-    let sub_map: HashMap<(i32, i32), &homework_core::db::models::Submission> = subs
-        .iter()
-        .map(|s| ((s.student_id, s.assignment_id), s))
-        .collect();
-    let class_name = facade::list_classes(&state.pool, teacher_id)
-        .await
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .find(|c| c.id == class_id)
-        .map(|c| c.name)
-        .unwrap_or_else(|| format!("班级{class_id}"));
+    let (class_name, headers, rows) = load_grade_snapshot(&state, class_id).await?;
 
     let mut book = Workbook::new();
     let sheet = book.add_worksheet();
-    sheet.write(0, 0, "学号").map_err(|e| e.to_string())?;
-    sheet.write(0, 1, "姓名").map_err(|e| e.to_string())?;
-    for (ci, a) in assignments.iter().enumerate() {
+    for (ci, h) in headers.iter().enumerate() {
         sheet
-            .write(0, (ci + 2) as u16, format!("{} {}", a.date, a.title))
+            .write(0, ci as u16, h.as_str())
             .map_err(|e| e.to_string())?;
     }
-    for (ri, st) in students.iter().enumerate() {
-        let r = (ri + 1) as u32;
-        sheet
-            .write(r, 0, st.student_number.as_str())
-            .map_err(|e| e.to_string())?;
-        sheet.write(r, 1, st.name.as_str()).map_err(|e| e.to_string())?;
-        for (ci, a) in assignments.iter().enumerate() {
-            let Some(sub) = sub_map.get(&(st.id, a.id)) else {
+    for (ri, row) in rows.iter().enumerate() {
+        for (ci, cell) in row.iter().enumerate() {
+            if cell.is_empty() {
                 continue;
-            };
-            let col = (ci + 2) as u16;
-            match sub.score.as_deref() {
-                Some(s) if !s.trim().is_empty() => {
-                    sheet.write(r, col, s).map_err(|e| e.to_string())?;
-                }
-                // 无分格子写状态原文（未交/请假…），不发明缩写——缺交判定本就该结构化
-                _ if sub.status != "已交" => {
-                    sheet.write(r, col, sub.status.as_str()).map_err(|e| e.to_string())?;
-                }
-                _ => {}
             }
+            sheet
+                .write((ri + 1) as u32, ci as u16, cell.as_str())
+                .map_err(|e| e.to_string())?;
         }
     }
-
-    // 先渲染成字节再问路径：让老师在等待渲染期间就能选好位置，
-    // 也避免"选了路径才发现这个班没成绩"留下一个空文件。
     let bytes = book
         .save_to_buffer()
         .map_err(|e| format!("生成 Excel 失败：{e}"))?;
@@ -744,20 +983,47 @@ async fn export_grades_xlsx(
     let default_name = default_file_name("成绩", &class_name, "xlsx");
     let default_dir = state.data_dir.join("exports");
     let _ = std::fs::create_dir_all(&default_dir);
-
-    let picked = tauri_plugin_dialog::DialogExt::dialog(&app)
-        .file()
-        .set_file_name(&default_name)
-        .set_directory(&default_dir)
-        .add_filter("Excel 文件", &["xlsx"])
-        .blocking_save_file();
-
-    let Some(target) = picked else {
+    let Some(path) = pick_export_path(&app, &default_name, &default_dir, "Excel 文件", "xlsx")? else {
         return Ok(None);
     };
-    let path = target
-        .into_path()
-        .map_err(|e| format!("无法解析所选路径：{e}"))?;
+    std::fs::write(&path, bytes).map_err(|e| format!("保存失败：{e}"))?;
+    Ok(Some(path.to_string_lossy().to_string()))
+}
+
+/// 导出成绩单为 ODS（ODF 1.2 / ISO/IEC 26300），十年归档推荐格式。
+///
+/// 与 xlsx 共用 [`load_grade_snapshot`]（同一份端口快照 + 矩阵构造），所以两种格式的
+/// 单元格逐格一致；差异只在 ODS 额外带一个「导出说明」sheet 与归档元信息。
+/// 数值成绩会写成 ODS 的 float 单元格（可直接求和），显示文本仍保留原文；
+/// 等级（优/良）与状态（未交/免做）按字符串写，不会被误当成数字。
+#[tauri::command(rename_all = "camelCase")]
+async fn export_grades_ods(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    class_id: i32,
+) -> Result<Option<String>, String> {
+    let (class_name, headers, rows) = load_grade_snapshot(&state, class_id).await?;
+
+    let sheet = grades_ods::Sheet {
+        name: "成绩单",
+        headers: &headers,
+        rows: &rows,
+        numeric_from: 2, // 前两列是学号/姓名，第三列起才是成绩
+    };
+    let exported_at = chrono::Local::now().to_rfc3339();
+    let meta = grades_ods::ArchiveMeta {
+        exported_at: &exported_at,
+        class_name: &class_name,
+        schema: "grades-v1",
+    };
+    let bytes = grades_ods::build_grades_ods(&sheet, &meta)?;
+
+    let default_name = default_file_name("成绩", &class_name, "ods");
+    let default_dir = state.data_dir.join("exports");
+    let _ = std::fs::create_dir_all(&default_dir);
+    let Some(path) = pick_export_path(&app, &default_name, &default_dir, "ODF 表格", "ods")? else {
+        return Ok(None);
+    };
     std::fs::write(&path, bytes).map_err(|e| format!("保存失败：{e}"))?;
     Ok(Some(path.to_string_lossy().to_string()))
 }
@@ -1434,6 +1700,8 @@ fn main() {
                 current_user: Mutex::new(None),
                 data_dir,
                 p2p: Arc::new(Mutex::new(p2p_runtime::P2pSlot::Off)),
+                hub_client: Arc::new(Mutex::new(None)),
+                grade_source: GradeSource::from_env(),
             });
             // 自动备份：启动补当天快照 + 每小时检查跨天（data/backups/，保留 14 份）
             if let Some(backups) = backups_dir_of(&db_url) {
@@ -1469,6 +1737,7 @@ fn main() {
             get_class_heatmap,
             // 工具：导出 / 备份（备份在 setup 后台循环，无命令）
             export_grades_xlsx,
+            export_grades_ods,
             export_semester_pdf,
             analyze_grades_to_html,
             analyzer_list_exams,
@@ -1492,4 +1761,19 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running drafftink tauri application");
+}
+
+#[cfg(test)]
+mod grade_source_tests {
+    use super::GradeSource;
+
+    #[test]
+    fn http_only_switch_is_explicit_and_fails_safe() {
+        assert_eq!(GradeSource::parse(Some("http")), GradeSource::Http);
+        assert_eq!(GradeSource::parse(Some("HTTP")), GradeSource::Http);
+        // 拼错/未配/空串一律本地：误配置不该让导出走一条没认证的路。
+        assert_eq!(GradeSource::parse(Some("htp")), GradeSource::Local);
+        assert_eq!(GradeSource::parse(Some("")), GradeSource::Local);
+        assert_eq!(GradeSource::parse(None), GradeSource::Local);
+    }
 }

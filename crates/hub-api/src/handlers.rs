@@ -7,7 +7,7 @@ use axum::extract::{ConnectInfo, Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 
-use hub_core::auth::{UserClaims, claims_for, create_token, jwt_secret, verify_password};
+use hub_core::auth::{UserClaims, claims_for, create_token, jwt_secret};
 use hub_core::error::HubError;
 use hub_core::logging::audit_log;
 use hub_core::models::{AlertStatus, DomainEvent, TeacherNote, UserId, Visibility};
@@ -106,47 +106,122 @@ pub async fn login(
         return Err(err(StatusCode::TOO_MANY_REQUESTS, "too many attempts"));
     }
 
-    // 用户不存在 → 审计失败（无对应用户，user_id 记空串）。
-    let Some(user) = state
-        .store
-        .get_user_by_username(&req.username)
+    // 认证源：配了 PG 业务库则查 PG（sub=username），否则查中枢库（sub=user.id）。
+    // 用户名不存在与口令错统一返回 401（不回显具体原因，§6）；存储异常返回 500。
+    let identity = crate::auth_source::authenticate(&state, &req.username, &req.password)
         .await
-        .map_err(hub_err)?
-    else {
+        .map_err(|e| {
+            tracing::error!("认证源异常：{e:#}");
+            err(StatusCode::INTERNAL_SERVER_ERROR, "internal server error")
+        })?;
+    let Some(identity) = identity else {
         audit_log(
             "login_failed",
             "",
             "auth",
-            &format!("username={}, ip={}, reason=user_not_found", req.username, ip),
+            &format!("username={}, ip={}, reason=bad_credentials", req.username, ip),
             Some(tid.as_str()),
         );
         state.login_limiter.record_failure(&limit_key);
         return Err(err(StatusCode::UNAUTHORIZED, "invalid credentials"));
     };
 
-    // 密码错误 → 审计失败。
-    if !verify_password(&req.password, &user.password_hash).map_err(hub_err)? {
-        audit_log(
-            "login_failed",
-            &user.id,
-            "auth",
-            &format!("username={}, ip={}, reason=bad_password", req.username, ip),
-            Some(tid.as_str()),
-        );
-        state.login_limiter.record_failure(&limit_key);
-        return Err(err(StatusCode::UNAUTHORIZED, "invalid credentials"));
-    }
-
-    // 登录成功 → 审计成功。
     audit_log(
         "login_success",
-        &user.id,
+        &identity.sub,
         "auth",
         &format!("username={}, ip={}", req.username, ip),
         Some(tid.as_str()),
     );
 
-    let claims = claims_for(&user.id, user.role.as_str(), user.subjects, user.class_ids);
+    let claims = claims_for(
+        &identity.sub,
+        &identity.role,
+        identity.subjects,
+        identity.class_ids,
+    );
+    let secret = jwt_secret().map_err(hub_err)?;
+    let token = create_token(&claims, &secret).map_err(hub_err)?;
+    Ok(Json(json!({ "token": token })))
+}
+
+/// POST /api/auth/register —— 开放注册（对齐桌面单机注册体验）。
+///
+/// 认证源与 login 一致：PG 模式写 PG.users（role 默认 Teacher），
+/// 中枢库模式写 school-hub.db。注册成功直接返回 JWT（注册即登录），
+/// `sub` 语义与 login 完全相同（PG=username，中枢库=user.id）。
+///
+/// 开放注册有被刷风险：复用 login_limiter 按 IP+用户名限流；
+/// 用户名/口令校验失败与 login 同样不回显细节（§6）。
+#[derive(Debug, Deserialize)]
+pub struct RegisterReq {
+    username: String,
+    password: String,
+    #[serde(default)]
+    display_name: String,
+}
+
+pub async fn register(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    Json(req): Json<RegisterReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    let tid = TraceId::new();
+    let limit_key = format!("{}|{}", ip, req.username);
+
+    if state.login_limiter.is_blocked(&limit_key) {
+        audit_log(
+            "register_rate_limited",
+            "",
+            "auth",
+            &format!("username={}, ip={}", req.username, ip),
+            Some(tid.as_str()),
+        );
+        return Err(err(StatusCode::TOO_MANY_REQUESTS, "too many attempts"));
+    }
+    // 基础校验：空用户名/口令或口令过短直接拒（口令不回显）。
+    if req.username.trim().is_empty() || req.password.len() < 6 {
+        state.login_limiter.record_failure(&limit_key);
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "用户名不能为空且口令至少 6 位",
+        ));
+    }
+
+    let sub = match crate::auth_source::register(
+        &state,
+        &req.username,
+        &req.password,
+        if req.display_name.trim().is_empty() {
+            &req.username
+        } else {
+            &req.display_name
+        },
+    )
+    .await
+    {
+        Ok(sub) => sub,
+        Err(crate::auth_source::RegisterError::Exists) => {
+            state.login_limiter.record_failure(&limit_key);
+            return Err(err(StatusCode::CONFLICT, "用户名已存在"));
+        }
+        Err(crate::auth_source::RegisterError::Storage) => {
+            return Err(err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal server error",
+            ));
+        }
+    };
+
+    audit_log(
+        "register_success",
+        &sub,
+        "auth",
+        &format!("username={}, ip={}", req.username, ip),
+        Some(tid.as_str()),
+    );
+    let claims = claims_for(&sub, "Teacher", vec![], vec![]);
     let secret = jwt_secret().map_err(hub_err)?;
     let token = create_token(&claims, &secret).map_err(hub_err)?;
     Ok(Json(json!({ "token": token })))
@@ -351,4 +426,101 @@ pub async fn delete_rule(
     let tid = TraceId::new();
     audit_log("rule_delete", &user.sub, "rule", &format!("rule_id={}", id), Some(tid.as_str()));
     Ok(Json(json!({ "status": "ok" })))
+}
+
+// ───────────────────────── C/S 权威读路径：成绩单快照 ─────────────────────────
+
+/// 把端口的稳定错误码映射为 HTTP 状态。
+///
+/// 契约（与 `HttpGradeStore` 客户端严格对称）：
+/// - FORBIDDEN → 403、NOT_FOUND → 404、INVALID_INPUT → 400
+/// - TRANSPORT / UNAVAILABLE（含业务库未配置）→ 503
+/// - STORAGE / INTERNAL → 500
+///
+/// 响应体只有稳定的 `code` 与固定文案，**不回显**底层错误细节（§5/§6）。
+fn core_error_response(e: &homework_ports::error::CoreError) -> (StatusCode, Json<Value>) {
+    use homework_ports::error::CoreError;
+    let status = match e {
+        CoreError::Forbidden(_) => StatusCode::FORBIDDEN,
+        CoreError::NotFound(_) => StatusCode::NOT_FOUND,
+        CoreError::InvalidInput(_) => StatusCode::BAD_REQUEST,
+        CoreError::Transport(_) | CoreError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+        CoreError::Storage(_) | CoreError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        _ => StatusCode::INTERNAL_SERVER_ERROR, // non_exhaustive：新变体默认 500
+    };
+    // 用固定文案，不用 e.message()——防止服务端内部细节泄漏（§6）。
+    let message = match status {
+        StatusCode::FORBIDDEN => "无权访问该成绩单",
+        StatusCode::NOT_FOUND => "成绩单不存在",
+        StatusCode::BAD_REQUEST => "成绩单请求被拒绝",
+        StatusCode::SERVICE_UNAVAILABLE => "服务暂不可用",
+        _ => "服务端错误",
+    };
+    (status, Json(json!({ "code": e.code(), "error": message })))
+}
+
+/// GET /api/classes/{class_id}/grade-snapshot —— 服务端权威业务库读成绩单快照（C/S 迁移）。
+///
+/// 身份链路（§6 硬红线：`teacher_id` 绝不来自前端）：
+/// 1. `Extension<UserClaims>` 来自 auth 中间件（已验签 + 确认未吊销）；
+/// 2. JWT `sub`（hub 账号 id，String）在**业务库** `users.username` 查本地 teacher_id；
+/// 3. 查不到 → FORBIDDEN（不自动开号、不回显归属细节）；
+/// 4. `SqliteGradeStore` 用它逐班校验归属并出快照。
+///
+/// 这样 hub 账号体系与业务库账号体系保持解耦，又共用一次身份注入。
+pub async fn grade_snapshot(
+    State(state): State<AppState>,
+    Path(class_id): Path<i32>,
+    user: Extension<UserClaims>,
+) -> Result<Json<homework_ports::grade::GradeSnapshot>, (StatusCode, Json<Value>)> {
+    use homework_ports::error::CoreError;
+    use homework_ports::grade::GradeStore;
+
+    let business = state
+        .business
+        .as_ref()
+        .ok_or_else(|| core_error_response(&CoreError::Unavailable("业务库未配置".into())))?;
+
+    // JWT sub(String) → 业务库 teacher_id(i32)。查不到 = 无业务账号 → 403，
+    // **不自动建号**：自动开号等于让任意登录用户凭空获得一个 teacher 身份。
+    // 按 driver 分支查（占位符 PG=$1 / SQLite=?），与下方 GradeStore 注入保持同库。
+    let snapshot = match business {
+        crate::routes::BusinessDb::Pg(pool) => {
+            let teacher_id: i32 = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+                .bind(&user.sub)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| core_error_response(&CoreError::Storage(e.to_string())))?
+                .ok_or_else(|| core_error_response(&CoreError::Forbidden("无业务账号".into())))?;
+            let store = crate::pg_grade_store::PgGradeStore::new(pool.clone(), teacher_id);
+            store
+                .grade_snapshot(class_id)
+                .await
+                .map_err(|e| core_error_response(&e))?
+        }
+        crate::routes::BusinessDb::Sqlite(pool) => {
+            let teacher_id: i32 = sqlx::query_scalar("SELECT id FROM users WHERE username = ?")
+                .bind(&user.sub)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| core_error_response(&CoreError::Storage(e.to_string())))?
+                .ok_or_else(|| core_error_response(&CoreError::Forbidden("无业务账号".into())))?;
+            let store = homework_core::grade_store::SqliteGradeStore::new(pool.clone(), teacher_id);
+            store
+                .grade_snapshot(class_id)
+                .await
+                .map_err(|e| core_error_response(&e))?
+        }
+    };
+
+    // 审计：谁在什么时候读了哪个班的成绩单（L3 敏感数据访问留痕）。
+    let tid = TraceId::new();
+    audit_log(
+        "grade_snapshot_read",
+        &user.sub,
+        "class",
+        &format!("class_id={class_id}"),
+        Some(tid.as_str()),
+    );
+    Ok(Json(snapshot))
 }
