@@ -1401,7 +1401,8 @@ async fn ack_warning(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct P2pStatusDto {
-    /// `off`（未启动）/ `starting`（装配中）/ `on`（就绪）/ `error`（降级为单机）。
+    /// `off`（未启动）/ `starting`（装配中）/ `on`（就绪）/ `error`（降级为单机）/
+    /// `server`（C/S 模式：数据由服务端 PG 共享，P2P 停用）。
     state: String,
     peer_id: String,
     display_name: String,
@@ -1468,6 +1469,12 @@ async fn p2p_status(state: State<'_, AppState>) -> Result<P2pStatusDto, String> 
         last_error: None,
         boot_error: None,
     };
+    // C/S 模式：P2P 故意不启（见 start_p2p）。明确回报 server，不再显示空转假状态。
+    if is_cp_mode() {
+        dto.state = "server".to_string();
+        dto.boot_error = Some("C/S 模式：数据由服务端共享，无需 P2P".to_string());
+        return Ok(dto);
+    }
     if let Some(msg) = p2p_boot_error(&state) {
         dto.state = "error".to_string();
         dto.boot_error = Some(msg);
@@ -1498,6 +1505,10 @@ async fn p2p_status(state: State<'_, AppState>) -> Result<P2pStatusDto, String> 
 
 /// 取 UI → worker 的命令通道（P2P 未就绪时给一句人话，而不是静默丢弃）。
 async fn p2p_cmd_tx(state: &AppState) -> Result<tokio::sync::mpsc::Sender<HubCommand>, String> {
+    // C/S 模式：P2P 故意不启，所有 p2p_* 操作给明确提示，绝不操作空转节点。
+    if is_cp_mode() {
+        return Err("C/S 模式：数据由服务端共享，无需 P2P 操作".to_string());
+    }
     let tx = {
         let guard = match state.p2p.lock() {
             Ok(g) => g,
@@ -1575,7 +1586,15 @@ async fn p2p_set_sync_folder(state: State<'_, AppState>, path: String) -> Result
 /// 登录后拉起 P2P 全套（身份 → hub.db → 节点 → 信任闸门 → 发现层 → 两条后台循环）。
 ///
 /// 真正的装配与状态机在 [p2p_runtime::ensure_started]（可单测）；这里只做转发。
+///
+/// C/S 模式（配了 HUB_API_URL）直接跳过：班级/成绩都在服务端 PG，
+/// 本地 hw.db 没有班级行，`load_class_keys` 只会拿到空 topic——节点是空转的。
+/// 启它只会让状态栏谎报「已连接同事」，还占一个发现端口。见迁移方案阶段 A。
 fn start_p2p(state: &State<'_, AppState>, display_name: &str) {
+    if is_cp_mode() {
+        tracing::info!("C/S 模式：数据由服务端 PG 共享，P2P 停用（单机模式不受影响）");
+        return;
+    }
     p2p_runtime::ensure_started(
         &state.p2p,
         state.pool.clone(),
