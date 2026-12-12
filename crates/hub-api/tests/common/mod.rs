@@ -38,6 +38,9 @@ pub struct TestApp {
     pub app: Router,
     pub store: SharedStore,
     pub bus: EventBus,
+    /// 持有临时目录句柄：一旦 drop 就删目录，SQLite 文件随之消失。
+    /// 必须随 TestApp 存活到测试结束，否则并发 seed 会报 "unable to open database file"。
+    _db_dir: tempfile::TempDir,
     _consumer: tokio::task::JoinHandle<()>,
 }
 
@@ -165,6 +168,7 @@ pub async fn test_app() -> TestApp {
         app,
         store,
         bus,
+        _db_dir: dir,
         _consumer: consumer,
     }
 }
