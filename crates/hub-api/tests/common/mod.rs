@@ -103,11 +103,21 @@ pub fn read_audit_lines() -> Vec<Value> {
 }
 
 /// 审计日志中是否存在某事件类型，且 details 里含 `needle`。
+///
+/// 审计由 tracing 异步写入，且进程内所有测试共用同一个 HUB_LOG_DIR；
+/// CI 并行跑时可能读到尚未 flush 的行，故短暂重试（最多 ~500ms）。
 pub fn audit_has_event(event_type: &str, needle: &str) -> bool {
-    read_audit_lines().iter().any(|v| {
-        v["event_type"].as_str() == Some(event_type)
-            && v["details"].as_str().is_some_and(|d| d.contains(needle))
-    })
+    for _ in 0..50 {
+        let hit = read_audit_lines().iter().any(|v| {
+            v["event_type"].as_str() == Some(event_type)
+                && v["details"].as_str().is_some_and(|d| d.contains(needle))
+        });
+        if hit {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    false
 }
 
 /// 进程级测试日志目录（由 `ensure_logging` 指向临时目录）。
