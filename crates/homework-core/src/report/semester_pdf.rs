@@ -963,10 +963,20 @@ pub fn resolve_cjk_font_path() -> Option<String> {
         return Some(root_font.to_string_lossy().into_owned());
     }
     const SYSTEM_FONTS: &[&str] = &[
+        // Windows
         "C:\\Windows\\Fonts\\simhei.ttf",
         "C:\\Windows\\Fonts\\hpsimplifiedhans-regular.ttf",
         "C:\\Windows\\Fonts\\simsunb.ttf",
         "C:\\Windows\\Fonts\\SimsunExtG.ttf",
+        // Linux（fonts-noto-cjk / fonts-wqy-microhei）
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/truetype/arphic/uming.ttc",
+        // macOS
+        "/System/Library/Fonts/PingFang.ttc",
+        "/Library/Fonts/Arial Unicode.ttf",
     ];
     SYSTEM_FONTS
         .iter()
