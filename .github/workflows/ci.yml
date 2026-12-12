@@ -38,7 +38,6 @@ env:
   CARGO_INCREMENTAL: '0'
 
 jobs:
-  # ── 1) 计算本次 Release 版本 ─────────────────────────────────────────
   version:
     name: 计算版本号
     runs-on: ubuntu-22.04
@@ -94,9 +93,19 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: gqxx408/drafftink-contracts
-          path: ../drafftink-contracts
+          path: .deps/drafftink-contracts
           fetch-depth: 1
 
+      - name: 建立 path 依赖软链
+        shell: bash
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.."
+          if [ -d "$GITHUB_WORKSPACE/.deps/drafftink-contracts" ]; then
+            ln -sfn "$GITHUB_WORKSPACE/.deps/drafftink-contracts" "$GITHUB_WORKSPACE/../drafftink-contracts"
+          fi
+          if [ -d "$GITHUB_WORKSPACE/.deps/drafftink-id" ]; then
+            ln -sfn "$GITHUB_WORKSPACE/.deps/drafftink-id" "$GITHUB_WORKSPACE/../drafftink-id"
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -164,9 +173,19 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: gqxx408/drafftink-contracts
-          path: ../drafftink-contracts
+          path: .deps/drafftink-contracts
           fetch-depth: 1
 
+      - name: 建立 path 依赖软链
+        shell: bash
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.."
+          if [ -d "$GITHUB_WORKSPACE/.deps/drafftink-contracts" ]; then
+            ln -sfn "$GITHUB_WORKSPACE/.deps/drafftink-contracts" "$GITHUB_WORKSPACE/../drafftink-contracts"
+          fi
+          if [ -d "$GITHUB_WORKSPACE/.deps/drafftink-id" ]; then
+            ln -sfn "$GITHUB_WORKSPACE/.deps/drafftink-id" "$GITHUB_WORKSPACE/../drafftink-id"
+          fi
       - name: Linux 系统依赖（WebKitGTK / 打包工具）
         if: matrix.os == 'ubuntu-22.04'
         shell: bash
@@ -241,9 +260,19 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: gqxx408/drafftink-contracts
-          path: ../drafftink-contracts
+          path: .deps/drafftink-contracts
           fetch-depth: 1
 
+      - name: 建立 path 依赖软链
+        shell: bash
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.."
+          if [ -d "$GITHUB_WORKSPACE/.deps/drafftink-contracts" ]; then
+            ln -sfn "$GITHUB_WORKSPACE/.deps/drafftink-contracts" "$GITHUB_WORKSPACE/../drafftink-contracts"
+          fi
+          if [ -d "$GITHUB_WORKSPACE/.deps/drafftink-id" ]; then
+            ln -sfn "$GITHUB_WORKSPACE/.deps/drafftink-id" "$GITHUB_WORKSPACE/../drafftink-id"
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
