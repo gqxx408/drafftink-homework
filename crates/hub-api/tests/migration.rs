@@ -4,7 +4,7 @@
 //! 迁到专用于测试的 PG 库，再逐表对账。需要环境变量：
 //! - `HUB_PG_TEST_DB`：测试用 PG 库名（如 drafftink_migrate_test）
 //! - `HUB_PG_PASS`：PG 口令（含 `@` 时避免 URL 编码问题）
-//! - 可选 `HUB_PG_HOST` / `HUB_PG_PORT` / `HUB_PG_USER`（默认 127.0.0.1:5432/postgres）
+//! - 可选 `HUB_PG_HOST` / `HUB_PG_PORT` / `HUB_PG_USER`（默认 127.0.0.1:5432/myuser）
 //! - 未设置库名则跳过，CI 无需 PG 容器也能跑全套测试。
 //!
 //! 迁移用 `--truncate` 语意（先清空测试库业务表），绝不碰生产库。
@@ -116,7 +116,7 @@ async fn migrate_source_to_pg_and_reconcile() -> Result<()> {
     let opts = PgConnectOptions::new()
         .host(&std::env::var("HUB_PG_HOST").unwrap_or_else(|_| "127.0.0.1".into()))
         .port(std::env::var("HUB_PG_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(5432))
-        .username(&std::env::var("HUB_PG_USER").unwrap_or_else(|_| "postgres".into()))
+        .username(&std::env::var("HUB_PG_USER").unwrap_or_else(|_| "myuser".into()))
         .password(&std::env::var("HUB_PG_PASS").unwrap_or_default())
         .database(&db_name);
     let target = PgPoolOptions::new()

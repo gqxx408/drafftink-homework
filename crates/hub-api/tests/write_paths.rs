@@ -34,7 +34,7 @@ async fn pg() -> Option<sqlx::PgPool> {
     let opts = PgConnectOptions::new()
         .host(&std::env::var("HUB_PG_HOST").unwrap_or_else(|_| "127.0.0.1".into()))
         .port(std::env::var("HUB_PG_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(5432))
-        .username(&std::env::var("HUB_PG_USER").unwrap_or_else(|_| "postgres".into()))
+        .username(&std::env::var("HUB_PG_USER").unwrap_or_else(|_| "myuser".into()))
         .password(&std::env::var("HUB_PG_PASS").unwrap_or_default())
         .database(&db);
     let pool = PgPoolOptions::new()

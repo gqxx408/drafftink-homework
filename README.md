@@ -61,19 +61,21 @@
 
 | 组件 | 说明 |
 | --- | --- |
-| PostgreSQL 16 | 权威数据源（业务库 `drafftink_homework`） |
+| PostgreSQL（Podman 容器 `postgres`） | 权威数据源（业务库 `drafftink_homework`）；本项目当前部署为 PG 17 + 用户 `myuser` |
 | `crates/hub-api` | axum 服务端，承载认证 + 业务读写端点；JWT 鉴权 |
 | 桌面端 | 配 `HUB_API_URL` 即切到 C/S 模式 |
 
 **单一开关**：只认 `HUB_API_URL`——配了非空 URL 就是 C/S 模式，未配就是单机模式。历史上的 `HUB_GRADE_SOURCE` 双开关已删除，避免出现「认证在服务端、数据在本地」的分裂状态。
 
 ```bash
-# 1. 起 PG
-docker run -d --name postgres16 -e POSTGRES_PASSWORD='<你的口令>' \
-  -p 5432:5432 -v pgdata:/var/lib/postgresql/data postgres:16
+# 1. 起 PG（Podman；口令只走环境变量，不写进代码或仓库）
+podman run -d --name postgres \
+  -e POSTGRES_USER='myuser' -e POSTGRES_PASSWORD='<你的口令>' \
+  -e POSTGRES_DB='drafftink_homework' \
+  -p 5432:5432 -v pgdata:/var/lib/postgresql/data docker.io/library/postgres:17
 
 # 2. 起 hub-api（默认监听 127.0.0.1:8080，用 HUB_ADDR 改）
-HUB_JWT_SECRET='<长随机串>' HUB_PG_URL='postgres://postgres:<口令>@127.0.0.1:5432/drafftink_homework' \
+HUB_JWT_SECRET='<长随机串>' HUB_PG_URL='postgres://myuser:<你的口令>@127.0.0.1:5432/drafftink_homework' \
   cargo run --release -p hub-api
 
 # 3. 桌面端指向它
@@ -84,6 +86,8 @@ export HUB_API_URL='http://127.0.0.1:8080'
 
 - **`HUB_JWT_SECRET` 必填**：release 构建缺省会拒绝启动（debug 构建回退 dev-secret 并告警）。
 - **两库分工**：`school-hub.db`（中枢库，账号/JWT/预警）+ PG 业务库（班级/学生/作业/提交/错题/知识点），用 `HUB_PG_URL` 指向 PG；不配 `HUB_PG_URL` 时业务端点返回 503。
+- **测试库**：真 PG 集成测试需要单独的 `drafftink_migrate_test`（避免污染业务库），schema 从主库 `pg_dump --schema-only` 复制。跑测试时设 `HUB_PG_TEST_DB=drafftink_migrate_test HUB_PG_HOST=127.0.0.1 HUB_PG_PORT=5432 HUB_PG_USER=myuser HUB_PG_PASS=<你的口令>`——**不设 `HUB_PG_TEST_DB` 时测试会静默跳过，0.00s 的「通过」是假通过**。
+- **认证方式**：容器内 `pg_hba.conf` 对 127.0.0.1 是 `trust`，但宿主 TCP 连入走 `scram-sha-256`，所以口令仍必须正确。容器内 `psql` 测口令会假通过，要从宿主侧验证。
 
 - **PG 是唯一权威库**：C/S 模式下桌面端不再写本地 hw.db，也不再建本地教师影子账号。
 - **不跑 P2P**：C/S 模式下 P2P 节点不启动（`p2p_status` 返回 `state="server"`），数据共享由 PG 承担，**不需要 P2P 端口或共享文件夹**。
