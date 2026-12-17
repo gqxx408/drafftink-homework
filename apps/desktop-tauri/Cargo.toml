@@ -26,6 +26,9 @@ tauri-plugin-dialog = "2"
 # 打开导出好的 PDF / 所在文件夹：让"已导出：xxx.pdf"这行提示可点击直达，
 # 省掉"这文件到底在哪"的困惑。
 tauri-plugin-opener = "2"
+# 启动时到 Gitee 匿名查询 release（更新检测）+ 下载安装包。
+# 与 hub-sdk 同款 rustls，避免 Windows 上 native-tls/OpenSSL 的构建麻烦。
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 # 阶段 0 抽出的 UI 无关内核（所有只读查询的业务逻辑都在 facade 里，本壳是薄封装）。
 homework-core = { workspace = true }
 # 端口层：成绩导出链通过 GradeStore trait 取数，为 C/S 换后端保留接缝。

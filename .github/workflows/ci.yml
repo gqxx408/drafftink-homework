@@ -45,6 +45,7 @@ jobs:
       version: ${{ steps.calc.outputs.version }}
       channel: ${{ steps.calc.outputs.channel }}
       prerelease: ${{ steps.calc.outputs.prerelease }}
+      build_time: ${{ steps.calc.outputs.build_time }}
     steps:
       - uses: actions/checkout@v4
 
@@ -76,9 +77,14 @@ jobs:
           VERSION="${PREFIX}$((LAST + 1))"
           if [ "$CHANNEL" = "nightly" ]; then PRE=true; else PRE=false; fi
 
+          # 构建时间（北京时间 ISO8601）；注入桌面端用于「启动检测 Gitee 新版本」。
+          # 必须用本次构建的时刻，不能用仓库 updated_at，否则检测会错判。
+          BUILD_TIME="$(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S+08:00)"
+
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRE" >> "$GITHUB_OUTPUT"
+          echo "build_time=$BUILD_TIME" >> "$GITHUB_OUTPUT"
           echo "Release version: $VERSION"
 
   # ── 2) 代码验证（全部 release 编译）───────────────────────────────────
@@ -224,6 +230,10 @@ jobs:
       - name: Tauri release 打包（${{ matrix.bundles }}）
         shell: bash
         working-directory: apps/desktop-tauri
+        env:
+          # 编译期注入构建时间；软件启动时用它比 Gitee release 的创建时间，
+          # 判断是否需要更新（详见 src/updater.rs）。
+          BUILD_TIME: ${{ needs.version.outputs.build_time }}
         run: |
           if [ "${{ matrix.os }}" = "macos-latest" ]; then
             # ad-hoc 签名：避免 Apple Silicon 上从 GitHub 下载后被判为“已损坏”
@@ -406,3 +416,38 @@ jobs:
           files: |
             artifacts/**/*
             SHA256SUMS.txt
+
+  # ── 6) 镜像到 Gitee：代码 + Release 产物 ───────────────────────────────
+  # 用 GITEE_TOKEN（GitHub Secrets）把 master 与本次 release 产物推到
+  # gitee.com/gqxx408/drafftink-homework；软件启动时的更新检测读这里的 release。
+  publish-gitee:
+    name: 镜像到 Gitee
+    needs: [version, release]
+    if: >-
+      ${{
+        always() &&
+        needs.version.result == 'success' &&
+        needs.release.result == 'success'
+      }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 下载 GitHub Release 产物
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: 生成 SHA256SUMS
+        shell: bash
+        run: |
+          cd artifacts
+          find . -type f -print0 | sort -z | xargs -0 sha256sum > ../SHA256SUMS.txt
+
+      - name: 推送代码与产物到 Gitee
+        shell: bash
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: bash scripts/publish-gitee.sh "${{ needs.version.outputs.version }}" "."

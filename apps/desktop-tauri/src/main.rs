@@ -27,6 +27,7 @@ use tauri::State;
 
 mod grades_ods;
 mod p2p_runtime;
+mod updater;
 
 /// 跨进程单例：持有 homework-core 的连接池 + 当前登录教师（内存会话态，进程级）。
 struct AppState {
@@ -1758,6 +1759,19 @@ fn reveal_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// 启动时检查 Gitee release 是否有比本机构建更新的版本。
+/// 本地开发构建（未注入 BUILD_TIME）返回 None，前端据此不显示任何提示。
+#[tauri::command(rename_all = "camelCase")]
+async fn check_app_update() -> Option<updater::UpdateInfo> {
+    updater::check_update().await
+}
+
+/// 下载更新安装包到用户下载目录，返回落盘路径供前端展示。
+#[tauri::command(rename_all = "camelCase")]
+async fn download_app_update(asset_name: String, url: String) -> Result<String, String> {
+    updater::download_update(asset_name, url).await
+}
+
 /// 订正追踪：某班每次作业的订正进度（待订正/已订正/二次订正计数，按日期倒序）。
 #[tauri::command(rename_all = "camelCase")]
 async fn get_correction_summary(
@@ -2176,6 +2190,9 @@ fn main() {
             analyzer_list_students,
             analyzer_growth_curve,
             reveal_path,
+            // 启动时更新检测（Gitee release）：检测 + 下载安装包
+            check_app_update,
+            download_app_update,
             // 学期评语（教师寄语，按学生单独写）
             get_teacher_comment,
             save_teacher_comment,

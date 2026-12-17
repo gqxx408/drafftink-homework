@@ -338,3 +338,13 @@ export interface P2pStatusDto {
   /** 装配失败原因（仅 state=error）。 */
   bootError: string | null
 }
+
+/** 启动更新检测：Gitee release 信息（Rust updater::UpdateInfo 的镜像）。 */
+export interface AppUpdateInfo {
+  tag: string
+  publishedAt: string
+  body: string
+  /** 按当前平台挑好的安装包文件名；空串表示 release 里没有合适安装包。 */
+  assetName: string
+  assetUrl: string
+}

@@ -4,14 +4,25 @@
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppSidebar from '@/components/AppSidebar.vue'
-import { currentUser, listClasses, getWarnings } from '@/api'
+import UpdateDialog from '@/components/UpdateDialog.vue'
+import { currentUser, listClasses, getWarnings, checkAppUpdate } from '@/api'
 import { store } from '@/store'
+import type { AppUpdateInfo } from '@/types'
 
 const route = useRoute()
 const router = useRouter()
 const alertCount = ref(0)
+const updateInfo = ref<AppUpdateInfo | null>(null)
 
 onMounted(async () => {
+  // 更新检测（尽力而为）：失败静默，绝不阻断登录/主界面。
+  // 本地开发构建不会注入 BUILD_TIME，Rust 侧直接返回 null。
+  try {
+    updateInfo.value = await checkAppUpdate()
+  } catch {
+    /* 忽略：离线/网络异常时照常用软件 */
+  }
+
   try {
     const u = await currentUser()
     store.currentUser = u
@@ -52,6 +63,7 @@ onMounted(async () => {
       <RouterView />
     </main>
   </div>
+  <UpdateDialog v-if="updateInfo" :info="updateInfo" @close="updateInfo = null" />
 </template>
 
 <style scoped>

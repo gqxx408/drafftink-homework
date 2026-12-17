@@ -1705,6 +1705,7 @@ dependencies = [
  "hub-p2p",
  "hub-sdk",
  "indexmap 1.9.3",
+ "reqwest 0.12.28",
  "rust_xlsxwriter",
  "serde",
  "serde_json",

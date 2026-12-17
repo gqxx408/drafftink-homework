@@ -41,4 +41,6 @@ export {
   p2pSyncNow,
   p2pAddPeer,
   p2pSetSyncFolder,
+  checkAppUpdate,
+  downloadAppUpdate,
 } from './tauri'

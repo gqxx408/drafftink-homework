@@ -27,6 +27,7 @@ import type {
   AnalyzerExamDto,
   AnalyzerStudentDto,
   AnalyzerCurveDto,
+  AppUpdateInfo,
 } from '@/types'
 
 // ── 鉴权 ──
@@ -390,4 +391,22 @@ export async function p2pAddPeer(addr: string): Promise<void> {
 export async function p2pSetSyncFolder(path: string): Promise<void> {
   if (!isTauri) return
   return invoke('p2p_set_sync_folder', { path })
+}
+
+/**
+ * 启动时检查 Gitee release 是否有更新（匿名查询，无需 token）。
+ * 本地开发构建返回 null（未注入 BUILD_TIME），前端据此不显示任何提示。
+ */
+export async function checkAppUpdate(): Promise<AppUpdateInfo | null> {
+  if (!isTauri) return null
+  return invoke('check_app_update')
+}
+
+/** 下载更新安装包到用户下载目录；返回落盘路径，不自动安装。 */
+export async function downloadAppUpdate(
+  assetName: string,
+  url: string,
+): Promise<string> {
+  if (!isTauri) throw new Error('浏览器预览模式不支持下载更新')
+  return invoke('download_app_update', { assetName, url })
 }
