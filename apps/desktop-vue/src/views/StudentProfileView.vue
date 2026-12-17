@@ -164,6 +164,60 @@ const tabCounts = computed(() => ({
   done: timeline.value.filter((t) => t.correction === '已订正').length,
 }))
 
+// ── 交作业情况明细表（用户要求：给每个学生一张表，显示交/缺情况与缺交作业内容）──
+// 免做不计入应交（与提交率口径一致）；缺交清单只列「未交」——补交最终是交了。
+const attendanceStats = computed(() => {
+  const rows = timeline.value
+  const count = (s: string) => rows.filter((t) => t.status === s).length
+  const exempt = count('免做')
+  return {
+    total: rows.length,
+    due: rows.length - exempt,
+    submitted: count('已交'),
+    late: count('补交'),
+    missing: count('未交'),
+    exempt,
+  }
+})
+
+/** 缺交清单：日期 + 学科类型 + 作业内容备注（title 即新建作业时填的 content）。 */
+const missingList = computed(() =>
+  timeline.value
+    .filter((t) => t.status === '未交')
+    .map((t) => ({ id: t.id, date: aDate(t.id), type: t.type, title: t.title })),
+)
+
+function aDate(assignmentId: number): string {
+  const a = assignments.value.find((x) => x.id === assignmentId)
+  return a?.date ?? ''
+}
+
+/** 导出这张表为 CSV（UTF-8 BOM，Excel 直接打开中文不乱码）。 */
+function exportAttendanceCsv() {
+  if (!student.value) return
+  const head = ['日期', '学科/类型', '作业内容', '提交状态', '成绩', '等第', '订正状态']
+  const rows = timeline.value.map((t) => [
+    aDate(t.id),
+    t.type,
+    t.title,
+    t.status,
+    t.score,
+    subOf(t.id)?.gradeLevel ?? '',
+    t.correction,
+  ])
+  const esc = (v: string) => `"${String(v).replace(/"/g, '""')}"`
+  const csv = '\uFEFF' + [head, ...rows].map((r) => r.map(esc).join(',')).join('\r\n')
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `作业交缺明细-${student.value.name}-${student.value.studentNumber}.csv`
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  URL.revokeObjectURL(url)
+}
+
 const corrTotal = computed(() => corrDone.value + corrPending.value + corrRe.value + corrNone.value)
 const corrPct = (n: number) => (corrTotal.value ? Math.round((n / corrTotal.value) * 1000) / 10 : 0)
 
@@ -328,6 +382,61 @@ function goAssignment(id: number) {
             </div>
           </div>
           <div v-if="filteredTimeline.length === 0" class="empty-state">暂无记录</div>
+        </div>
+
+        <!-- 交作业情况明细表（每生一张：统计 + 缺交清单 + 全量明细） -->
+        <div class="attendance-card">
+          <div class="attendance-head">
+            <h3 class="attendance-title">交作业情况明细</h3>
+            <button class="btn btn-secondary btn-small" @click="exportAttendanceCsv">导出 CSV</button>
+          </div>
+
+          <div class="attendance-stats">
+            <span>应交 <b>{{ attendanceStats.due }}</b></span>
+            <span class="stat-ok">已交 <b>{{ attendanceStats.submitted }}</b></span>
+            <span class="stat-late">补交 <b>{{ attendanceStats.late }}</b></span>
+            <span class="stat-miss">未交 <b>{{ attendanceStats.missing }}</b></span>
+            <span v-if="attendanceStats.exempt" class="stat-exempt">免做 <b>{{ attendanceStats.exempt }}</b></span>
+          </div>
+
+          <div class="missing-block">
+            <div class="missing-head">缺交作业（{{ missingList.length }}）</div>
+            <div v-if="missingList.length" class="missing-table">
+              <div v-for="m in missingList" :key="m.id" class="missing-row" @click="goAssignment(m.id)">
+                <span class="missing-date">{{ m.date }}</span>
+                <span class="missing-type">{{ m.type }}</span>
+                <span class="missing-content">{{ m.title }}</span>
+              </div>
+            </div>
+            <div v-else class="missing-empty">全部交齐 🎉</div>
+          </div>
+
+          <div class="attendance-table-wrap">
+            <table class="attendance-table">
+              <thead>
+                <tr>
+                  <th>日期</th><th>类型</th><th>作业内容</th><th>状态</th><th>成绩</th><th>等第</th><th>订正</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="t in timeline"
+                  :key="t.id"
+                  :class="{ 'row-missing': t.status === '未交' }"
+                  @click="goAssignment(t.id)"
+                >
+                  <td :title="aDate(t.id)">{{ t.day }}</td>
+                  <td>{{ t.type }}</td>
+                  <td class="cell-content">{{ t.title }}</td>
+                  <td>{{ t.status }}</td>
+                  <td>{{ t.score }}</td>
+                  <td>{{ subOf(t.id)?.gradeLevel ?? '—' }}</td>
+                  <td>{{ t.correction }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-if="timeline.length === 0" class="empty-state">暂无记录</div>
+          </div>
         </div>
       </div>
 
@@ -858,5 +967,125 @@ function goAssignment(id: number) {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* ── 交作业情况明细表（每生一张）── */
+.attendance-card {
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card-bg, var(--panel));
+}
+.attendance-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.attendance-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.btn-small {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.attendance-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+.attendance-stats b {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.attendance-stats .stat-ok b { color: var(--level-ok); }
+.attendance-stats .stat-late b { color: var(--level-warn); }
+.attendance-stats .stat-miss b { color: var(--level-urgent); }
+.attendance-stats .stat-exempt b { color: var(--muted); }
+.missing-block {
+  margin-bottom: 12px;
+}
+.missing-head {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--level-urgent);
+  margin-bottom: 6px;
+}
+.missing-table {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.missing-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(229, 72, 77, 0.08);
+  cursor: pointer;
+  font-size: 12px;
+}
+.missing-row:hover {
+  background: rgba(229, 72, 77, 0.16);
+}
+.missing-date {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.missing-type {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.missing-content {
+  color: var(--text);
+  font-weight: 500;
+}
+.missing-empty {
+  font-size: 12px;
+  color: var(--level-ok);
+}
+.attendance-table-wrap {
+  max-height: 320px;
+  overflow-y: auto;
+}
+.attendance-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.attendance-table th,
+.attendance-table td {
+  padding: 5px 6px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.attendance-table th {
+  position: sticky;
+  top: 0;
+  background: var(--card-bg, var(--panel));
+  color: var(--muted);
+  font-weight: 600;
+}
+.attendance-table tbody tr {
+  cursor: pointer;
+}
+.attendance-table tbody tr:hover {
+  background: rgba(64, 144, 255, 0.08);
+}
+.attendance-table tr.row-missing td {
+  color: var(--level-urgent);
+}
+.attendance-table .cell-content {
+  white-space: normal;
+  min-width: 120px;
 }
 </style>
