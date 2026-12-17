@@ -450,4 +450,9 @@ jobs:
         shell: bash
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-        run: bash scripts/publish-gitee.sh "${{ needs.version.outputs.version }}" "."
+        run: |
+          if [ -z "${GITEE_TOKEN}" ]; then
+            echo "::warning::GITEE_TOKEN 未配置：本次跳过 Gitee 镜像。请在 GitHub 仓库 Settings → Secrets → Actions 添加 GITEE_TOKEN 后重新构建。"
+            exit 0
+          fi
+          bash scripts/publish-gitee.sh "${{ needs.version.outputs.version }}" "."
