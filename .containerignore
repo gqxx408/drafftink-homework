@@ -1,0 +1,18 @@
+# 仅用于 hub-api 镜像构建（Dockerfile.hub-api）。
+# 必须保留：Cargo.toml / Cargo.lock / crates/** / apps/*/Cargo.toml
+# —— cargo 解析整个 workspace manifest，缺任一成员的 Cargo.toml 会直接报错。
+
+.git
+.workbuddy
+target
+**/target
+backups
+probe
+node_modules
+**/node_modules
+apps/desktop-vue/dist
+bindings/android/.gradle
+bindings/android/build
+bindings/android/app/build
+*.log
+*.dump

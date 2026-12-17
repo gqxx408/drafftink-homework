@@ -1,0 +1,73 @@
+# hub-api 服务端镜像：多阶段构建，全部 release 编译。
+#
+# 构建必须走 scripts/build-hub-api-image.sh，它会把工作区外的 path 依赖
+# ../drafftink-contracts 精简后作为命名上下文 `contracts` 传进来：
+#   podman build --build-context contracts=<精简目录> -f Dockerfile.hub-api .
+# 直接在仓库根 `podman build .` 会失败——Cargo.toml 里
+# `drafftink-contracts = { path = "../drafftink-contracts" }` 找不到。
+#
+# 运行时必填环境变量（缺一即拒绝启动，见 crates/hub-api/src/main.rs）：
+#   HUB_JWT_SECRET      release 构建的 JWT 签名密钥
+#   HUB_ADMIN_PASSWORD  默认 admin 账号口令（不设会 exit 1）
+#   HUB_PG_URL          PG 业务库连接串（不设则业务端点 503）
+# 可选：HUB_DB_PATH / HUB_LOG_DIR / HUB_ADDR（默认见下方 ENV）。
+
+# ⚠️ 必须锁 1.99.x，不能用 1.100+：
+# Rust 1.100 的类型推断改动（issue #148922）会让 sqlx-postgres 0.7.4 编译失败
+# （`!: Decode` 15 处报错）。CI 锁 1.99.1 正是为了规避这个，镜像必须与 CI 同版本。
+#
+# 基础镜像用本地已有的 rust:1-bookworm（自带 1.100.1），再用 rustup 装 1.99.1。
+# 不直接拉 rust:1.99-slim：镜像加速站对该 tag 的层下载极慢（实测 20+ 分钟未完成），
+# 而 rustup 走清华镜像装 toolchain 只要几十秒。
+FROM docker.io/library/rust:1-bookworm AS builder
+
+# 用 USTC 镜像：清华镜像只同步 stable 滚动版，没有 1.99.1 的具体 tarball（404）。
+ENV RUSTUP_DIST_SERVER=https://mirrors.ustc.edu.cn/rust-static \
+    RUSTUP_UPDATE_ROOT=https://mirrors.ustc.edu.cn/rust-static/rustup \
+    CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
+RUN rustup toolchain install 1.99.1 --profile minimal && rustup default 1.99.1
+
+# crates.io 走 rsproxy 稀疏镜像：直连 crates.io 在容器内会 connection reset，
+# 实测完整依赖树要 1 小时+ 且反复重试；镜像源几十秒即可下完。
+RUN mkdir -p /usr/local/cargo \
+    && printf '[source.crates-io]\nreplace-with = "rsproxy-sparse"\n\
+[source.rsproxy-sparse]\nregistry = "sparse+https://rsproxy.cn/index/"\n\
+[net]\ngit-fetch-with-cli = true\n' > /usr/local/cargo/config.toml
+
+# 工作区外的 path 依赖：必须放在与 drafftink-homework 平级的位置，
+# 才能满足 Cargo.toml 里的 path = "../drafftink-contracts"。
+WORKDIR /src/drafftink-contracts
+COPY --from=contracts . .
+
+WORKDIR /src/drafftink-homework
+COPY . .
+
+# release 编译（用户硬性要求；debug 构建会回退 dev-secret，不允许进镜像）。
+# 只编 hub-api，不碰 desktop-tauri，避免把 WebKitGTK 开发库拖进构建阶段。
+RUN cargo build --release --locked -p hub-api --bin hub-api
+
+# 运行阶段：不含 Rust toolchain / 源码 / 构建缓存。
+FROM docker.io/library/debian:bookworm-slim AS runtime
+
+# ca-certificates：PG 走 TLS 连接时需要；不装 openssl，sqlx 用 rustls。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system hub \
+    && useradd --system --gid hub --home-dir /app --create-home hub
+
+COPY --from=builder /src/drafftink-homework/target/release/hub-api /usr/local/bin/hub-api
+
+# 非 root 运行：镜像里的中枢库与日志都写到 /app/data（挂卷持久化）。
+USER hub
+WORKDIR /app
+
+# 容器内必须监听 0.0.0.0，默认的 127.0.0.1 会让端口映射失效。
+ENV HUB_ADDR=0.0.0.0:8080 \
+    HUB_DB_PATH=/app/data/school-hub.db \
+    HUB_LOG_DIR=/app/data/logs
+
+VOLUME /app/data
+EXPOSE 8080
+
+ENTRYPOINT ["hub-api"]

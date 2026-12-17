@@ -106,3 +106,8 @@ bindings/android/.gradle/
 bindings/android/build/
 bindings/android/app/build/
 bindings/android/local.properties
+
+# Windows 保留设备名：某些工具把输出重定向到 NUL 时被 MSYS 当成普通文件创建。
+# 它不是项目文件，绝不入库。
+/NUL
+

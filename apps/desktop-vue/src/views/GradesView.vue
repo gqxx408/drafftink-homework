@@ -56,10 +56,10 @@ const sevColor: Record<string, string> = {
 // 而且会被 fixed="left" 的固定列压在下面。改成 body 上的 fixed 浮层 + 按按钮位置定位后，
 // 既不被裁切也不受表格层叠影响。
 const openColMenu = ref<number | null>(null)
-const colMenuPos = ref({ x: 0, y: 0 })
-// 菜单宽高只用于「放不下就翻边」的判断，改成按需量一次也行，这里用常量避免多一次 reflow
+const colMenuPos = ref({ x: 0, y: 0, maxH: 500 })
+// 菜单宽度用于右对齐；高度不再写死做翻边判断——菜单一律向下展开，
+// 下方空间不够时靠 maxH 让菜单自己滚，避免翻到视口顶部被顶栏盖住。
 const COL_MENU_W = 172
-const COL_MENU_H = 300
 const MENU_PAD = 8
 
 // 用 data 属性而不是函数 ref：表头单元格会被 vxe 重渲染，querySelector 在 nextTick 后一定拿得到
@@ -79,12 +79,12 @@ function placeColMenu() {
   if (x + COL_MENU_W > window.innerWidth - MENU_PAD) {
     x = Math.max(MENU_PAD, window.innerWidth - MENU_PAD - COL_MENU_W)
   }
-  // 默认往下开；下方装不下就翻到按钮上方
-  let y = r.bottom + 4
-  if (y + COL_MENU_H > window.innerHeight - MENU_PAD) {
-    y = Math.max(MENU_PAD, r.top - COL_MENU_H - 4)
-  }
-  colMenuPos.value = { x, y }
+  // 一律在按钮下方展开。之前有「下方放不下就翻到上方」的逻辑，
+  // 但列头贴近视口顶部时翻上去会被顶部工具栏盖住（只露出中间几项）——
+  // 老师要的是展开项完整可见，所以改为固定向下，不够高就菜单内滚动。
+  const y = r.bottom + 4
+  const maxH = Math.max(120, window.innerHeight - y - MENU_PAD)
+  colMenuPos.value = { x, y, maxH }
 }
 
 async function toggleColMenu(ci: number) {
@@ -591,7 +591,11 @@ watch(
               <div
                 v-if="openColMenu === ci"
                 class="col-menu"
-                :style="{ left: colMenuPos.x + 'px', top: colMenuPos.y + 'px' }"
+                :style="{
+                  left: colMenuPos.x + 'px',
+                  top: colMenuPos.y + 'px',
+                  maxHeight: colMenuPos.maxH + 'px',
+                }"
                 @click.stop
               >
                 <!-- 最高频的一键操作置顶，文案用老师习惯的说法 -->
@@ -876,8 +880,9 @@ watch(
 }
 /* 列头菜单是 Teleport 到 body 的浮层（见 toggleColMenu），必须是 fixed：
    用 absolute 会相对于最近定位祖先、坐标对不上，而且会被表格裁切。
-   视口太矮时自己滚，不让它溢出屏幕；最高 500 压过 vxe 的所有表格层级，
-   又低于下方 .mask 弹窗的 100 之上即可（弹窗打开时会先收起菜单）。 */
+   一律向下展开（见 placeColMenu）；max-height 由内联样式按按钮下方剩余空间
+   动态给出，这里的值只是脚本未跑时的兜底。z-index 500 压过 vxe 的表格层级，
+   又低于 .mask 弹窗（弹窗打开时会先收起菜单）。 */
 .col-menu {
   position: fixed;
   z-index: 500;

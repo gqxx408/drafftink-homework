@@ -95,6 +95,32 @@ export HUB_API_URL='http://127.0.0.1:8080'
 - **算法不复制**：BKT-lite 掌握度、SM-2 复习调度、热力图聚合等判定逻辑仍在 `homework_core::mistake` 内，PG 与 SQLite 共用同一份纯函数，不会漂移。学期 PDF 导出在 C/S 下是把服务端数据搬进内存 SQLite 后调同一份 `facade::export_pdf`。
 - 详见 [`docs/cs-p2p-server-migration-plan.md`](docs/cs-p2p-server-migration-plan.md)。
 
+#### 服务端 Podman 镜像
+
+`hub-api` 可打成镜像跑（release 编译，非 root 运行，多阶段构建不带 toolchain/源码）：
+
+```bash
+bash scripts/build-hub-api-image.sh          # 产物 drafftink-hub-api:local
+
+podman run -d --name hub-api \
+  --network host \
+  -v hub-api-data:/app/data \
+  -e HUB_JWT_SECRET='<长随机串>' \
+  -e HUB_ADMIN_PASSWORD='<管理员口令>' \
+  -e HUB_PG_URL='postgres://myuser:<口令>@127.0.0.1:5432/drafftink_homework' \
+  drafftink-hub-api:local
+```
+
+要点：
+
+- **`HUB_JWT_SECRET` / `HUB_ADMIN_PASSWORD` 必填**：release 构建下前者缺省拒绝启动，后者不设会 `exit 1`（不提供弱口令兜底）。
+- **网络**：镜像内默认监听 `0.0.0.0:8080`（二进制默认是 `127.0.0.1`，容器里必须改）。上例用 `--network host` 直连宿主 PG；若走网桥，把 PG 地址换成容器可路由的地址（如 `host.containers.internal`）。
+- **卷**：`/app/data` 放中枢库 `school-hub.db` 与日志，用 named volume 持久化；容器重建不丢账号/预警。
+- **path 依赖**：根 `Cargo.toml` 依赖同级的 `../drafftink-contracts`，所以构建脚本会把它精简后作为命名上下文传入——不能直接在仓库根 `podman build .`。
+- **schema**：`hub-api` 启动时会**自动执行 `pg_schema::ensure_all`** 补齐 12 张表与 role/grade_level/exam_type 列（实测日志有 "schema 补丁已应用"），新库无需手工 DDL。
+- **认证源**：PG 模式登录查 `PG.users`；`HUB_ADMIN_PASSWORD` 创建的 `admin` 账号在中枢库 `school-hub.db`，走 PG 认证时不能用它登录——教师账号请在 PG 里注册。
+- **实测**：镜像 `localhost/drafftink-hub-api:local` 约 105 MB，`USER hub`（uid 999 非 root），`/app/data` 自动建 `school-hub.db` + `logs/`，`GET /api/classes` 无 token 返回 401。
+
 ## 目录速览
 
 ```text
@@ -122,14 +148,17 @@ npm run app                           # 终端 2：Tauri 开发窗口
 npm run app:build
 ```
 
-`tauri.conf.json` 的 `beforeDevCommand` / `beforeBuildCommand` 已置为 `null`。实测 Tauri 执行钩子的 cwd 与 `apps/desktop-tauri` 不一致，相对命令被解析到 `<repo>/desktop-vue`（不存在），Windows / Linux / macOS 三个 CI runner 都在这一步报 `ENOENT`。所以前端构建改由显式命令控制：`npm run app:build` 先跑 `vue-tsc + vite build`，再调 Tauri 打包；`npm run web` 单独拉起 dev server。前端产物写入 `apps/desktop-vue/dist`，Tauri 通过 `frontendDist: "../desktop-vue/dist"` 嵌入。若只想打某一种安装包（Git Bash）：
+`tauri.conf.json` 的 `beforeDevCommand` / `beforeBuildCommand` 已置为 `null`。实测 Tauri 执行钩子的 cwd 与 `apps/desktop-tauri` 不一致，相对命令被解析到 `<repo>/desktop-vue`（不存在），Windows / Linux / macOS 三个 CI runner 都在这一步报 `ENOENT`。所以前端构建改由显式命令控制：`npm run app:build` 先跑 `vue-tsc + vite build`，再调 Tauri 打包；`npm run web` 单独拉起 dev server。前端产物写入 `apps/desktop-vue/dist`，Tauri 通过 `frontendDist: "../desktop-vue/dist"` 嵌入。
+
+若只想打某一种安装包：
 
 ```bash
 npm run web:build
 cd apps/desktop-tauri
-node ../desktop-vue/node_modules/@tauri-apps/cli/tauri.js build \
-  --config '{"build":{"beforeBuildCommand":null}}' --bundles deb,rpm,appimage
+node ../desktop-vue/node_modules/@tauri-apps/cli/tauri.js build --bundles deb,rpm,appimage
 ```
+
+> **不要给 `tauri build` 传 `--config '{...}'` 内联 JSON**：`beforeBuildCommand` 已在 `tauri.conf.json` 里置 null，这个覆盖本就多余；更要命的是 npm script 在 Windows 下经 `cmd.exe` 执行，单引号不是引用符，字面单引号被当成文件路径传给 CLI，报 `invalid value ''{...}'' ... os error 123`（PowerShell 里跑 `npm run` 同样会踩）。CI 用 `shell: bash` 所以没事，但本地跨平台脚本一律不加这个参数。
 
 产物在**仓库根**的 `target/release/bundle/{msi,nsis,deb,rpm,appimage,dmg}/`——`apps/desktop-tauri` 是根 workspace 的成员，cargo 会把 `target/` 放在 workspace 根，而不是 crate 目录下；CI 的上传路径也基于这一点。
 
