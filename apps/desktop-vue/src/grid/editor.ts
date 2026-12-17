@@ -30,6 +30,8 @@ export interface GradeThresholds {
   pass: number
 }
 export const GRADE_THRESHOLDS: GradeThresholds = { excellent: 90, good: 80, pass: 60 }
+/** 等第选项；顺序与 SubmissionCell.vue 的下拉一致，数字键 1-4 据此映射。 */
+export const GRADE_VALUES = ['优', '良', '及格', '待及格'] as const
 
 /** 按分数阈值推导等第；非数字（如 'A'）或空值返回 null（不推导）。 */
 export function gradeFromScore(score: string | null | undefined): string | null {
@@ -38,10 +40,10 @@ export function gradeFromScore(score: string | null | undefined): string | null 
   if (s === '') return null
   const n = Number(s)
   if (!Number.isFinite(n)) return null
-  if (n >= GRADE_THRESHOLDS.excellent) return '优'
-  if (n >= GRADE_THRESHOLDS.good) return '良'
-  if (n >= GRADE_THRESHOLDS.pass) return '及格'
-  return '待及格'
+  if (n >= GRADE_THRESHOLDS.excellent) return GRADE_VALUES[0]
+  if (n >= GRADE_THRESHOLDS.good) return GRADE_VALUES[1]
+  if (n >= GRADE_THRESHOLDS.pass) return GRADE_VALUES[2]
+  return GRADE_VALUES[3]
 }
 
 // ───────────────────────────── 类型 ─────────────────────────────
@@ -629,9 +631,10 @@ function switchField(delta: number): void {
 }
 
 /**
- * Alt+M：切换连续录分模式。
- * 开启时把当前格切到成绩字段并进入编辑态；之后输入数字直填成绩，
- * 上下键换学生后仍停留在该字段，实现「一个学生一个学生往下录」。
+ * Alt+M：切换连续录入模式。
+ * 默认录成绩；但「回家作业」（examType=homework）通常只给等第不给分，
+ * 所以当前列是回家作业时默认切到等第字段。上下键换学生后仍停留在该字段，
+ * 实现「一个学生一个学生往下录」。
  */
 export function toggleQuickScore(): void {
   if (!editor.students.length || !editor.assignments.length) return
@@ -639,8 +642,10 @@ export function toggleQuickScore(): void {
   if (editor.quickScore) {
     // 尚未选中任何格时，从第一个学生/第一列开始，避免按了 Alt+M 没反应。
     if (!editor.focused) editor.focused = { row: 0, col: 0 }
-    editor.activeField = 'score'
-    enterEditing('score')
+    const aid = cellAt(editor.focused).aid
+    const isHomework = editor.assignments.find((a) => a.id === aid)?.examType === 'homework'
+    editor.activeField = isHomework ? 'grade' : 'score'
+    enterEditing(editor.activeField)
   }
 }
 
@@ -686,6 +691,22 @@ export function handleKeydown(e: KeyboardEvent): void {
       // 确认（控件的值已由各自 @change/@input 提交到 dirty）+ 下移/右移，activeField 不变
       moveFocus(e.key === 'Enter' ? 1 : 0, e.key === 'Tab' ? 1 : 0)
       if (editor.focused) editor.mode = { kind: 'editing', field: editor.activeField }
+      return
+    }
+    // 连续录入且当前在等第字段：数字 1-4 直接设「优/良/及格/待及格」。
+    // 等第是 select，上下键已用于换学生，没有原生快速选择方式，所以补这条。
+    if (
+      editor.quickScore &&
+      editor.activeField === 'grade' &&
+      e.key >= '1' &&
+      e.key <= '4' &&
+      !e.altKey
+    ) {
+      e.preventDefault()
+      if (editor.focused) {
+        const { sid, aid } = cellAt(editor.focused)
+        applyEdit(sid, aid, 'grade', GRADE_VALUES[Number(e.key) - 1], { label: '设等第' })
+      }
       return
     }
     return

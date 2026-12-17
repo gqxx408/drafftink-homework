@@ -549,10 +549,12 @@ watch(
 
     <p class="tip">
       行=学生，列=每次作业。键盘：↑/↓ 换学生 · 空格循环状态 · 1-4 设状态 · 字符直填成绩 ·
-      Alt+↑/↓ 切字段 · Alt+M 连续录分（数字直填，↑/↓ 换学生不退出）· Enter/F2 编辑 ·
-      Ctrl+Z/Y 撤销重做 · Delete 清空 · Esc 取消。
+      Alt+↑/↓ 切字段 · Alt+M 连续录入（回家作业默认等第，其余默认成绩；↑/↓ 换学生不退出）·
+      Enter/F2 编辑 · Ctrl+Z/Y 撤销重做 · Delete 清空 · Esc 取消。
     </p>
-    <p v-if="editor.quickScore" class="tip quick-tip">● 连续录分中：输入数字录入成绩，↑/↓ 换学生，Alt+↑/↓ 换字段，Esc 退出。</p>
+    <p v-if="editor.quickScore" class="tip quick-tip">
+      ● 连续录入中（{{ editor.activeField === 'grade' ? '等第：1优 / 2良 / 3及格 / 4待及格' : '成绩：直接输数字' }}）：↑/↓ 换学生，Alt+↑/↓ 换字段，Esc 退出。
+    </p>
 
     <div class="grid-wrap">
       <vxe-table

@@ -8,6 +8,7 @@ import {
   focusCell,
   applyEdit,
   commitEdit,
+  GRADE_VALUES,
 } from '@/grid/editor'
 import type { CellField } from '@/types'
 
@@ -20,7 +21,6 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'ctx', ev: MouseEvent, row: number, col: number): void }>()
 
 const STATUS_VALUES = ['已交', '未交', '补交', '免做']
-const GRADE_VALUES = ['优', '良', '及格', '待及格']
 const CORRECTION_VALUES = ['无需订正', '待订正', '已订正', '二次订正']
 
 const expanded = computed(() => isExpanded(props.row, props.col))
