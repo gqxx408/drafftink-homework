@@ -155,7 +155,11 @@ jobs:
       - name: Android UniFFI 绑定测试（release，host target）
         run: cargo test --release --manifest-path bindings/android-uniffi/Cargo.toml
 
-  # ── 3) 桌面端：Windows / Linux / macOS ────────────────────────────────
+  # ── 3) 桌面端：Windows / Linux（发布阻塞项）────────────────────────────
+  # macOS 已拆到独立的 build-desktop-macos job：GitHub 免费额度下 macOS runner
+  # 是 10x 计费，队列拥堵时会被直接 cancelled（实测两次恰好 15 分钟无 steps 被取消），
+  # matrix 里任一实例 cancelled 会让整个 job 变 cancelled，进而卡住 release。
+  # 拆出后 macOS 不进 release 的 needs，失败/取消都不阻塞发布。
   build-desktop:
     name: 桌面端 ${{ matrix.os }}
     needs: version
@@ -170,9 +174,6 @@ jobs:
           - os: ubuntu-22.04
             bundles: deb,rpm,appimage
             artifact: desktop-linux
-          - os: macos-latest
-            bundles: dmg
-            artifact: desktop-macos
     steps:
       - uses: actions/checkout@v4
 
@@ -235,10 +236,6 @@ jobs:
           # 判断是否需要更新（详见 src/updater.rs）。
           BUILD_TIME: ${{ needs.version.outputs.build_time }}
         run: |
-          if [ "${{ matrix.os }}" = "macos-latest" ]; then
-            # ad-hoc 签名：避免 Apple Silicon 上从 GitHub 下载后被判为“已损坏”
-            export APPLE_SIGNING_IDENTITY="-"
-          fi
           # tauri build 默认 release；--config 再确认关闭前端钩子（幂等保险）
           node ../desktop-vue/node_modules/@tauri-apps/cli/tauri.js build \
             --config '{"build":{"beforeBuildCommand":null}}' \
@@ -257,6 +254,74 @@ jobs:
             target/release/bundle/appimage/*.AppImage
             target/release/bundle/dmg/*.dmg
           if-no-files-found: error
+
+  # ── 3b) macOS：非阻塞构建（失败/取消都不影响 release）────────────────
+  # continue-on-error: true → 即使 job 失败或排队被取消，workflow 整体仍可绿。
+  # 不列入 release 的 needs：这样 macOS 的 cancelled 不会污染发布链。
+  # 若 macOS 先于 release 完成，download-artifact 会顺带把它上传的 dmg 收进产物。
+  build-desktop-macos:
+    name: 桌面端 macOS（非阻塞）
+    needs: version
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 拉取契约 crate（path 依赖）
+        uses: actions/checkout@v4
+        with:
+          repository: gqxx408/drafftink-contracts
+          path: .deps/drafftink-contracts
+          fetch-depth: 1
+
+      - name: 建立 path 依赖软链
+        shell: bash
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.."
+          if [ -d "$GITHUB_WORKSPACE/.deps/drafftink-contracts" ]; then
+            ln -sfn "$GITHUB_WORKSPACE/.deps/drafftink-contracts" "$GITHUB_WORKSPACE/../drafftink-contracts"
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: apps/desktop-vue/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: 安装前端依赖
+        shell: bash
+        run: npm ci --prefix apps/desktop-vue
+
+      - name: 前端生产构建（vue-tsc + vite）
+        shell: bash
+        run: npm run build --prefix apps/desktop-vue
+
+      - name: Tauri release 打包（dmg）
+        shell: bash
+        working-directory: apps/desktop-tauri
+        env:
+          BUILD_TIME: ${{ needs.version.outputs.build_time }}
+          # ad-hoc 签名：避免 Apple Silicon 上从 GitHub 下载后被判为“已损坏”
+          APPLE_SIGNING_IDENTITY: '-'
+        run: |
+          node ../desktop-vue/node_modules/@tauri-apps/cli/tauri.js build \
+            --config '{"build":{"beforeBuildCommand":null}}' \
+            --bundles dmg \
+            --ci
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos
+          path: target/release/bundle/dmg/*.dmg
+          if-no-files-found: warn
 
   # ── 4) Android：Rust .so (release) + Kotlin 绑定 + release APK ────────
   build-android:
@@ -409,7 +474,7 @@ jobs:
             | --- | --- |
             | Windows | `.msi`、NSIS `-setup.exe` |
             | Linux | `.deb`、`.rpm`、`.AppImage` |
-            | macOS | `.dmg`（ad-hoc 签名） |
+            | macOS | `.dmg`（ad-hoc 签名，非阻塞构建，本批若 runner 排队失败则缺此项） |
             | Android | `release` 签名 `.apk`（arm64-v8a + x86_64） |
 
             校验：见 `SHA256SUMS.txt`。
