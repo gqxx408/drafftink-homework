@@ -1174,7 +1174,24 @@ async fn export_grades_xlsx(
 
     let mut book = Workbook::new();
     let sheet = book.add_worksheet();
+    // 列宽：默认宽度装不下「2026-12-17（期P58-61）」这种表头，老师打开就是
+    // 一串挤在一起的文字（截图反馈）。学号/姓名固定宽；作业列按表头字符数
+    // 给足余量（中文按 2 个字符宽估），并设上限避免超长标题撑爆屏幕。
     for (ci, h) in headers.iter().enumerate() {
+        let width = match ci {
+            0 => 12.0, // 学号
+            1 => 12.0, // 姓名
+            _ => {
+                let visual: f64 = h
+                    .chars()
+                    .map(|c| if c.is_ascii() { 1.0 } else { 2.0 })
+                    .sum();
+                (visual + 4.0).clamp(18.0, 42.0)
+            }
+        };
+        sheet
+            .set_column_width(ci as u16, width)
+            .map_err(|e| e.to_string())?;
         sheet
             .write(0, ci as u16, h.as_str())
             .map_err(|e| e.to_string())?;
