@@ -114,6 +114,7 @@ function onContext(e: MouseEvent) {
         <select
           ref="statusRef"
           class="ctl"
+          data-field="status"
           :value="eff.status"
           @focus="onSelectFocus('status')"
           @change="onSelectChange('status', $event)"
@@ -126,6 +127,7 @@ function onContext(e: MouseEvent) {
         <input
           ref="scoreRef"
           class="ctl"
+          data-field="score"
           type="text"
           :value="editingField === 'score' ? buffer : eff.score"
           @focus="onScoreFocus"
@@ -141,6 +143,7 @@ function onContext(e: MouseEvent) {
         <select
           ref="gradeRef"
           class="ctl"
+          data-field="grade"
           :value="eff.grade"
           @focus="onSelectFocus('grade')"
           @change="onSelectChange('grade', $event)"
@@ -154,6 +157,7 @@ function onContext(e: MouseEvent) {
         <select
           ref="correctionRef"
           class="ctl"
+          data-field="correction"
           :value="eff.correction"
           @focus="onSelectFocus('correction')"
           @change="onSelectChange('correction', $event)"

@@ -91,6 +91,11 @@ export interface EditorState {
   pendingSeed: string | null
   /** 进入编辑态时记录的字段原值，供 Esc 还原。 */
   editSnapshot: { key: string; field: CellField; value: string } | null
+  /**
+   * 连续录分模式（Alt+M）：成绩框提交后不退出编辑态，上下键换学生继续录。
+   * 这是键盘流水线开关，不属于单元格数据，不进 undo 栈。
+   */
+  quickScore: boolean
 }
 
 export const editor = reactive<EditorState>({
@@ -112,6 +117,7 @@ export const editor = reactive<EditorState>({
   classId: 0,
   pendingSeed: null,
   editSnapshot: null,
+  quickScore: false,
 })
 
 // ───────────────────────────── 内部工具 ─────────────────────────────
@@ -595,16 +601,84 @@ function nextField(f: CellField): CellField {
   return FIELD_ORDER[(i + 1) % FIELD_ORDER.length]
 }
 
+/** 当前聚焦的控件属于哪个字段（控件带 data-field，见 SubmissionCell.vue）。 */
+function fieldOfElement(el: HTMLInputElement | HTMLSelectElement): CellField | null {
+  const f = el.dataset.field
+  return f === 'status' || f === 'score' || f === 'grade' || f === 'correction' ? f : null
+}
+
+/**
+ * 把当前聚焦控件的值提交到 dirty。成绩框的值只在 @input 进 buffer，
+ * commit 靠 Enter/change/blur；方向键换格/换字段时若不主动提交会丢刚敲的数字。
+ */
+function commitFocusedControl(): void {
+  if (editor.mode.kind !== 'editing' || !editor.focused) return
+  const f = editor.activeField
+  const el = document.activeElement as HTMLInputElement | HTMLSelectElement | null
+  if (!el || fieldOfElement(el) !== f) return
+  const { sid, aid } = cellAt(editor.focused)
+  commitEdit(sid, aid, f, el.value)
+}
+
+/** Alt+↑/↓ 在单格的四个字段间跳转（替换旧的 Alt+←/→），跳转后进入编辑态可直接录入。 */
+function switchField(delta: number): void {
+  commitFocusedControl()
+  editor.activeField =
+    delta < 0 ? prevField(editor.activeField) : nextField(editor.activeField)
+  enterEditing(editor.activeField)
+}
+
+/**
+ * Alt+M：切换连续录分模式。
+ * 开启时把当前格切到成绩字段并进入编辑态；之后输入数字直填成绩，
+ * 上下键换学生后仍停留在该字段，实现「一个学生一个学生往下录」。
+ */
+export function toggleQuickScore(): void {
+  if (!editor.students.length || !editor.assignments.length) return
+  editor.quickScore = !editor.quickScore
+  if (editor.quickScore) {
+    // 尚未选中任何格时，从第一个学生/第一列开始，避免按了 Alt+M 没反应。
+    if (!editor.focused) editor.focused = { row: 0, col: 0 }
+    editor.activeField = 'score'
+    enterEditing('score')
+  }
+}
+
 /** 绑定到 window 的全局 keydown。交给单元格控件自行处理的键不拦截。 */
 export function handleKeydown(e: KeyboardEvent): void {
   const tag = (e.target as HTMLElement | null)?.tagName
   const inFormField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
 
-  // —— 编辑态：仅拦截 Esc / Enter / Tab；其余（字符、方向）交给原生控件 ——
+  // Alt+↑/↓ 切字段：编辑态与导航态都要生效（编辑态先于 inFormField 判断，
+  // 因为焦点正在成绩框/下拉框里，若不拦截就会被控件吃掉）。
+  if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    e.preventDefault()
+    switchField(e.key === 'ArrowUp' ? -1 : 1)
+    return
+  }
+  // Alt+M 切换连续录分模式（同样要在编辑态生效，便于随时退出）。
+  if (e.altKey && (e.key === 'm' || e.key === 'M')) {
+    e.preventDefault()
+    toggleQuickScore()
+    return
+  }
+
+  // —— 编辑态 ——
   if (editor.mode.kind === 'editing') {
     if (e.key === 'Escape') {
       e.preventDefault()
+      if (editor.quickScore) editor.quickScore = false
       cancelEdit()
+      return
+    }
+    // 上下键移动学生。成绩框是 text，上下键无原生行为，可安全拦截；
+    // 连 select 也拦——老师录分时手在键盘上，不该被下拉框吞掉方向键。
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault()
+      const f = editor.activeField
+      commitFocusedControl()
+      moveFocus(e.key === 'ArrowUp' ? -1 : 1, 0, e.shiftKey)
+      if (editor.focused) editor.mode = { kind: 'editing', field: f }
       return
     }
     if (e.key === 'Enter' || e.key === 'Tab') {
@@ -656,20 +730,10 @@ export function handleKeydown(e: KeyboardEvent): void {
     setStatusByDigit(Number(e.key))
     return
   }
-  // 注：Alt+1/2/3/4 切字段已移除（在 WebView 里 Alt 会触发菜单快捷键，实际切不动字段）；
-  // 切字段改用 Alt+←/→（在 FIELD_ORDER 里循环）。
-  if (e.altKey && e.key === 'ArrowLeft') {
-    e.preventDefault()
-    editor.activeField = prevField(editor.activeField)
-    enterEditing(editor.activeField)
-    return
-  }
-  if (e.altKey && e.key === 'ArrowRight') {
-    e.preventDefault()
-    editor.activeField = nextField(editor.activeField)
-    enterEditing(editor.activeField)
-    return
-  }
+  // 注：Alt+1/2/3/4 与 Alt+←/→ 切字段均已移除（WebView 里 Alt 会触发菜单快捷键）。
+  // 切字段统一用 Alt+↑/↓（见函数开头，在 FIELD_ORDER 里循环）。
+  // 导航态下 Alt 其余组合不处理，避免误触菜单快捷键。
+  if (e.altKey) return
   if (e.key === 'ArrowUp') {
     e.preventDefault()
     moveFocus(-1, 0, e.shiftKey)
