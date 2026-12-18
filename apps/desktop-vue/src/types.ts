@@ -347,4 +347,6 @@ export interface AppUpdateInfo {
   /** 按当前平台挑好的安装包文件名；空串表示 release 里没有合适安装包。 */
   assetName: string
   assetUrl: string
+  /** Gitee release 页面：附件未补挂时引导老师去这里手动下载。 */
+  releaseUrl: string
 }

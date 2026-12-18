@@ -29,6 +29,8 @@ pub struct UpdateInfo {
     /// 适合当前平台的安装包文件名（已按 OS 挑好；无匹配则空串）。
     pub asset_name: String,
     pub asset_url: String,
+    /// Gitee release 页面：附件尚未由本机补挂时，前端引导老师去这里手动下载。
+    pub release_url: String,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -118,6 +120,10 @@ pub async fn check_update() -> Option<UpdateInfo> {
         body: latest.body.chars().take(500).collect(),
         asset_name: asset.map(|a| a.name.clone()).unwrap_or_default(),
         asset_url: asset.map(|a| a.browser_download_url.clone()).unwrap_or_default(),
+        release_url: format!(
+            "https://gitee.com/gqxx408/drafftink-homework/releases/tag/{}",
+            latest.tag_name
+        ),
     })
 }
 

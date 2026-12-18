@@ -482,11 +482,13 @@ jobs:
             artifacts/**/*
             SHA256SUMS.txt
 
-  # ── 6) 镜像到 Gitee：代码 + Release 产物 ───────────────────────────────
-  # 用 GITEE_TOKEN（GitHub Secrets）把 master 与本次 release 产物推到
-  # gitee.com/gqxx408/drafftink-homework；软件启动时的更新检测读这里的 release。
+  # ── 6) 镜像到 Gitee：代码 + Release 外壳 ───────────────────────────────
+  # 用 GITEE_TOKEN（GitHub Secrets）把 master 推到 Gitee，并建同名 release 外壳
+  # （说明里带 GitHub 下载直链）。软件启动时的更新检测读这里的 release。
+  # ⚠️ 安装包附件不在 CI 传：GitHub 海外 runner → Gitee 跨境上行仅 12~17 KB/s，
+  #    实测 1MB 都传不完。附件由国内本机跑 scripts/sync-gitee-assets.sh 补挂。
   publish-gitee:
-    name: 镜像到 Gitee
+    name: 镜像到 Gitee（代码 + Release 外壳）
     needs: [version, release]
     if: >-
       ${{
@@ -500,18 +502,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: 下载 GitHub Release 产物
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-
-      - name: 生成 SHA256SUMS
-        shell: bash
-        run: |
-          cd artifacts
-          find . -type f -print0 | sort -z | xargs -0 sha256sum > ../SHA256SUMS.txt
-
-      - name: 推送代码与产物到 Gitee
+      - name: 推送代码与创建 Release 外壳到 Gitee
         shell: bash
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
@@ -520,4 +511,4 @@ jobs:
             echo "::warning::GITEE_TOKEN 未配置：本次跳过 Gitee 镜像。请在 GitHub 仓库 Settings → Secrets → Actions 添加 GITEE_TOKEN 后重新构建。"
             exit 0
           fi
-          bash scripts/publish-gitee.sh "${{ needs.version.outputs.version }}" "."
+          bash scripts/publish-gitee.sh "${{ needs.version.outputs.version }}"

@@ -14,7 +14,9 @@ const downloadedPath = ref('')
 
 async function doDownload() {
   if (!props.info.assetUrl) {
-    message.value = '该版本没有提供适合当前系统的安装包，请到 Gitee 页面手动下载。'
+    // Gitee release 只有外壳、附件还没由国内本机补挂时，引导去 release 页手动下。
+    openReleasePage()
+    message.value = '该版本的安装包还没同步到 Gitee，已打开 Release 页面，请从中下载（或稍后再试）。'
     return
   }
   downloading.value = true
@@ -28,6 +30,10 @@ async function doDownload() {
   } finally {
     downloading.value = false
   }
+}
+
+function openReleasePage() {
+  if (props.info.releaseUrl) window.open(props.info.releaseUrl, '_blank')
 }
 </script>
 
@@ -50,6 +56,8 @@ async function doDownload() {
         </div>
       </div>
       <div class="update-actions">
+        <button class="link-btn release-link" @click="openReleasePage">打开 Release 页 ›</button>
+        <span class="spacer" />
         <button class="btn" @click="emit('close')">稍后</button>
         <button class="btn btn-primary" :disabled="downloading" @click="doDownload">
           {{ downloading ? '下载中…' : '下载安装包' }}
@@ -143,10 +151,17 @@ async function doDownload() {
 }
 .update-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 10px;
   padding: 14px 20px;
   border-top: 1px solid var(--border);
+}
+.update-actions .spacer {
+  flex: 1;
+}
+.release-link {
+  margin-right: auto;
 }
 .btn {
   padding: 7px 16px;
