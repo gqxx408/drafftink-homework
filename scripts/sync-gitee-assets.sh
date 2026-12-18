@@ -29,6 +29,18 @@ if [ -z "${GITEE_TOKEN:-}" ]; then
 fi
 command -v gh >/dev/null 2>&1 || { echo "需要 gh CLI（gh auth login 先登录）" >&2; exit 1; }
 
+# JSON 解析：Windows Git Bash 常常只有 python 没有 python3，必须有回落。
+# 之前所有 python3 调用在 2>/dev/null 下静默失败，导致 release id 解析为空、
+# 被误报成「找不到 release」——就是这个坑。
+if command -v python3 >/dev/null 2>&1; then
+  PY=python3
+elif command -v python >/dev/null 2>&1; then
+  PY=python
+else
+  echo "需要 python3 或 python（用于解析 Gitee API 的 JSON）" >&2
+  exit 1
+fi
+
 # 0) 先验证 token 有效（轻量 API，避免附件传半天才发现认证失败）。
 #    Gitee 对无效 token 返回 401 JSON；有效则返回用户信息。
 TOKEN_CHECK="$(curl -sS --max-time 20 "https://gitee.com/api/v5/user?access_token=${GITEE_TOKEN}")"
@@ -45,7 +57,7 @@ echo "→ GITEE_TOKEN 校验通过"
 #    token 只在上传附件时用——这样报错能明确区分「找不到 release」和「token 无效」。
 echo "→ 查询 Gitee release: ${TAG}（匿名）"
 REL_JSON="$(curl -sS --max-time 30 "${API}/releases/tags/${TAG}")"
-RELEASE_ID="$(printf '%s' "$REL_JSON" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+RELEASE_ID="$(printf '%s' "$REL_JSON" | "$PY" -c 'import sys,json; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
 if [ -z "$RELEASE_ID" ]; then
   echo "❌ Gitee 上找不到 release ${TAG}（匿名查询返回：$(printf '%s' "$REL_JSON" | head -c 120)）" >&2
   echo "   若网页上能看到，请检查 tag 拼写；否则先让 CI 跑一次 publish-gitee.sh 建外壳。" >&2
@@ -58,7 +70,7 @@ declare -A EXISTING
 while IFS=$'\t' read -r name size; do
   [ -n "$name" ] && EXISTING["$name"]="$size"
 done < <(curl -sS --max-time 30 "${API}/releases/${RELEASE_ID}/attach_files?per_page=100" \
-  | python3 -c 'import sys,json
+  | "$PY" -c 'import sys,json
 try:
     for a in json.load(sys.stdin): print(f"{a.get(\"name\",\"\")}\t{a.get(\"size\",0)}")
 except Exception: pass' 2>/dev/null)
