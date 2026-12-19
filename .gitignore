@@ -120,4 +120,5 @@ __pycache__/
 *.dll
 *.dylib
 bindings/android-uniffi/gen/android/jniLibs/
+bindings/harmony-app/build/
 bindings/harmony-app/**/build/
