@@ -112,3 +112,12 @@ bindings/android/local.properties
 /NUL
 
 __pycache__/
+
+# 原生编译产物（.so / .a / .dll / .dylib）一律不入库；
+# 由 cargo-ndk / Harmony napi 构建脚本生成，跨仓发布走 release asset。
+*.so
+*.a
+*.dll
+*.dylib
+bindings/android-uniffi/gen/android/jniLibs/
+bindings/harmony-app/**/build/
