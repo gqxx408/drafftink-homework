@@ -84,15 +84,17 @@ try:
     for a in json.load(sys.stdin): print(f"{a.get(\"name\",\"\")}\t{a.get(\"size\",0)}")
 except Exception: pass' 2>/dev/null)
 
-# 3) 从 GitHub release 下载产物到临时目录（逐文件、按大小校验，避免单个流失败丢全部）
+# 3) 从 GitHub release 下载产物（Range 分段并发，直连国内单线程常只有几十 KB/s）
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-echo "→ 从 GitHub 下载 ${TAG} 的产物"
+DOWNLOADER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/github_asset_downloader.py"
+THREADS="${GITHUB_DL_THREADS:-8}"
+echo "→ 从 GitHub 下载 ${TAG} 的产物（${THREADS} 段并发）"
 gh release view "$TAG" --repo "${OWNER}/${REPO}" --json assets \
-  -q '.assets[] | "\(.size)\t\(.name)"' > "$WORK/manifest"
+  -q '.assets[] | [(.size|tostring), .name, .url] | @tsv' > "$WORK/manifest"
 
 failed=0
-while IFS=$'\t' read -r want name; do
+while IFS=$'\t' read -r want name asset_url; do
   [ -n "$name" ] || continue
   # 跳过 Gitee 会自动生成的源码归档，以及超大文件（>100MB 免费版上限）
   case "$name" in
@@ -108,16 +110,9 @@ while IFS=$'\t' read -r want name; do
     echo "  已存在且大小一致，跳过：${name}"
     continue
   fi
-  ok=0
-  for try in 1 2 3; do
-    if gh release download "$TAG" --repo "${OWNER}/${REPO}" --pattern "$name" --dir "$WORK" --clobber >/dev/null 2>&1 \
-       && [ "$(wc -c < "$f" 2>/dev/null || echo 0)" = "$want" ]; then
-      ok=1
-      break
-    fi
-    sleep 2
-  done
-  if [ "$ok" != "1" ]; then
+  echo "  ↓ 下载 ${name}（${THREADS} 段）"
+  # 并发下载器内部已对每段重试 3 次并校验总大小；这里不再整体重试整个文件。
+  if ! "$PY" "$DOWNLOADER" "$asset_url" "$want" "$f" "$THREADS"; then
     echo "  ❌ 下载失败：${name}" >&2
     failed=$((failed + 1))
     continue
