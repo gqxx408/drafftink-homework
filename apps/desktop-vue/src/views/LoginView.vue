@@ -43,6 +43,9 @@ async function saveHubUrl() {
   try {
     await setHubApiUrl(hubUrl.value.trim())
     hubSaved.value = true
+    // 当前进程的环境变量不会变（Mode 启动时读一次），但配置已落盘；
+    // 立即把来源标记为 config，让老师看到「已保存、待重启」而不是仍显示单机。
+    hubSource.value = hubUrl.value.trim() ? 'config' : 'none'
     hubMsg.value = hubUrl.value.trim()
       ? '已保存。请关闭并重新打开软件，新地址才会生效。'
       : '已清空，重启后将回到单机模式。'
