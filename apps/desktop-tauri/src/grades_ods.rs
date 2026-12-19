@@ -98,23 +98,54 @@ fn push_row(out: &mut String, cells: &[String], col_count: usize, numeric_from: 
     out.push_str("</table:table-row>");
 }
 
-fn push_sheet(out: &mut String, sheet: &Sheet<'_>) {
-    let col_count = sheet
-        .headers
-        .len()
-        .max(sheet.rows.iter().map(Vec::len).max().unwrap_or(0));
+/// 列宽（cm）：与 xlsx 导出同口径——学号/姓名固定，作业列按表头长度给足。
+/// 之前所有列共用一个无样式 `<table:table-column>`（默认宽），
+/// 老师打开就是「2026-12-17 期P58-60」被截断、相邻列黏在一起。
+fn column_width_cm(header: &str, ci: usize) -> f32 {
+    match ci {
+        0 | 1 => 1.4,
+        _ => {
+            let visual: f32 = header
+                .chars()
+                .map(|c| if c.is_ascii() { 1.0 } else { 2.0 })
+                .sum();
+            (visual * 0.09 + 0.5).clamp(2.0, 8.0)
+        }
+    }
+}
+
+/// 样式名按宽度去重（同宽复用一个 automatic-style）。
+fn col_style_name(width_cm: f32) -> String {
+    format!("col{}", (width_cm * 100.0).round() as u32)
+}
+
+fn push_sheet(out: &mut String, sheet: &Sheet<'_>, col_count: usize) {
     out.push_str("<table:table table:name=\"");
     push_escaped(out, sheet.name);
     out.push_str("\">");
-    let _ = write!(
-        out,
-        "<table:table-column table:number-columns-repeated=\"{col_count}\"/>"
-    );
+    // 每列单独写并引用自己的宽度样式；不能用 number-columns-repeated
+    // 把不同宽度的列合并成一条——那正是之前内容被截断的根因。
+    for ci in 0..col_count {
+        let header = sheet.headers.get(ci).map(String::as_str).unwrap_or("");
+        let width = column_width_cm(header, ci);
+        let style = col_style_name(width);
+        let _ = write!(
+            out,
+            "<table:table-column table:style-name=\"{style}\"/>"
+        );
+    }
     push_row(out, sheet.headers, col_count, usize::MAX);
     for row in sheet.rows {
         push_row(out, row, col_count, sheet.numeric_from);
     }
     out.push_str("</table:table>");
+}
+
+fn sheet_col_count(sheet: &Sheet<'_>) -> usize {
+    sheet
+        .headers
+        .len()
+        .max(sheet.rows.iter().map(Vec::len).max().unwrap_or(0))
 }
 
 fn build_content(sheets: &[Sheet<'_>]) -> String {
@@ -124,11 +155,38 @@ fn build_content(sheets: &[Sheet<'_>]) -> String {
     out.push_str(" xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\"");
     out.push_str(" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\"");
     out.push_str(" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\"");
+    // 列宽样式要用 style:/fo: 命名空间，之前自动样式是空的所以没声明。
+    out.push_str(" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\"");
+    out.push_str(" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\"");
     out.push_str(" office:version=\"1.2\">");
-    out.push_str("<office:automatic-styles/>");
+
+    // 先收集所有 sheet 用到的列宽（按样式名去重），再写 automatic-styles。
+    let mut widths: Vec<(String, f32)> = Vec::new();
+    for sheet in sheets {
+        let count = sheet_col_count(sheet);
+        for ci in 0..count {
+            let header = sheet.headers.get(ci).map(String::as_str).unwrap_or("");
+            let w = column_width_cm(header, ci);
+            let name = col_style_name(w);
+            if !widths.iter().any(|(n, _)| n == &name) {
+                widths.push((name, w));
+            }
+        }
+    }
+    out.push_str("<office:automatic-styles>");
+    for (name, w) in &widths {
+        let _ = write!(
+            out,
+            "<style:style style:name=\"{name}\" style:family=\"table-column\">\
+             <style:table-column-properties fo:break-before=\"auto\" style:column-width=\"{w:.2}cm\"/>\
+             </style:style>"
+        );
+    }
+    out.push_str("</office:automatic-styles>");
+
     out.push_str("<office:body><office:spreadsheet>");
     for sheet in sheets {
-        push_sheet(&mut out, sheet);
+        push_sheet(&mut out, sheet, sheet_col_count(sheet));
     }
     out.push_str("</office:spreadsheet></office:body></office:document-content>");
     out
@@ -301,6 +359,20 @@ mod tests {
         // 自描述 sheet 存在，且包含 L3 提示。
         assert!(content.contains("table:name=\"导出说明\""));
         assert!(content.contains("L3 敏感"));
+    }
+
+    #[test]
+    fn columns_have_explicit_width_styles() {
+        let (bytes, _, _) = sample();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut content = String::new();
+        archive.by_name("content.xml").unwrap().read_to_string(&mut content).unwrap();
+        // 自动样式里必须有 table-column 宽度定义；每列引用自己的样式，
+        // 不能再用 number-columns-repeated 把所有列压成同一默认宽（会截断长表头）。
+        assert!(content.contains("style:family=\"table-column\">"), "缺少列宽样式");
+        assert!(content.contains("style:column-width="), "缺少列宽值");
+        assert!(content.contains("table:style-name=\"col"), "列未引用宽度样式");
+        assert!(!content.contains("number-columns-repeated"), "不应再用统一默认宽");
     }
 
     #[test]
