@@ -111,3 +111,4 @@ bindings/android/local.properties
 # 它不是项目文件，绝不入库。
 /NUL
 
+__pycache__/
