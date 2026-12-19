@@ -8,15 +8,14 @@
 2. 安装并打开；首次启动注册账号（用户名 + 密码 + 显示名）。
 3. 建班级 → 导入学生名单（xlsx）→ 添加作业 → 批改 → 保存。
 
-### 多位老师怎么共享（不用服务器）
+### 多位老师怎么共享
 
-- 连同一个 WiFi，软件会自动发现同事电脑，成绩和预警自动同步（libp2p + gossipsub，Ed25519 信任闸门）。
-- 不在同一网络？用“同步文件夹”（共享目录 / 网盘 / U 盘）也能同步。
-- 完全离线也行：所有功能都在本地，联网只是为了同步。
+- 启用 C/S 模式：部署服务端（PG + hub-api），在登录页填服务器地址，多名老师共用同一份数据。
+- 完全离线也行：不填服务器地址就是单机模式，所有功能都在本地。
 
 ### 数据在哪
 
-- 桌面端：软件目录下的 `data/`（SQLite 主库 + P2P 事件流水），建议定期备份整个目录。
+- 桌面端：软件目录下的 `data/`（SQLite 主库），建议定期备份整个目录。
 - Android：App 私有目录下的 redb 数据库。
 - `identity.key`、`hub_secret`、`*.pem`、`*.key`、`peers.json` 等是身份与密钥文件，**绝不入库、绝不外发**；泄露意味着老师身份可被冒用。
 
@@ -30,7 +29,7 @@
 | 可视化 | 班级热力图（ECharts）、成绩分布、学生个人画像 |
 | 学期报告 | 个人版与班级教学质量版，原始分数 + 百分位表述，PDF 经原生“另存为”导出 |
 | 题库 | 录入 / 去重 / CTT 回写 / 组卷（独立 CLI 内核） |
-| 同步 | 局域网 P2P 自动发现 + 文件夹离线导入导出 |
+| 共享 | C/S 模式下服务端 PG 统一存储，多老师实时共用 |
 
 ## 技术架构
 
@@ -42,7 +41,7 @@
 | 领域判定 | `crates/homework-domain` | 预警等纯函数，零 driver 依赖 |
 | 桌面内核 | `crates/homework-core` | sqlx + SQLite 门面，Tauri 命令薄封装 |
 | 移动存储 | `crates/homework-storage-sqlite` | 名称是历史遗留，实际为 redb（纯 Rust，零 C） |
-| 同步 | `crates/homework-sync`、`crates/homework-transport-tcp`、`crates/hub-p2p` | 事件签名、溯源 id、libp2p 节点与信任闸门 |
+| 移动同步 | `crates/homework-sync`、`crates/homework-transport-tcp` | 手机 ↔ 电脑 TCP 同步（事件签名、溯源 id） |
 | 分析 / 题库 | `crates/ga-core`、`crates/itembank-core` | 成绩分析、题库内核（各自带 CLI） |
 | 桌面壳 | `apps/desktop-tauri`、`apps/desktop-vue` | Tauri v2 + Vue 3 / Vite / ECharts / vxe-table |
 | Android | `bindings/android-uniffi`、`bindings/android` | UniFFI 绑定生成 + Kotlin / Compose UI |
@@ -90,8 +89,7 @@ export HUB_API_URL='http://127.0.0.1:8080'
 - **认证方式**：容器内 `pg_hba.conf` 对 127.0.0.1 是 `trust`，但宿主 TCP 连入走 `scram-sha-256`，所以口令仍必须正确。容器内 `psql` 测口令会假通过，要从宿主侧验证。
 
 - **PG 是唯一权威库**：C/S 模式下桌面端不再写本地 hw.db，也不再建本地教师影子账号。
-- **不跑 P2P**：C/S 模式下 P2P 节点不启动（`p2p_status` 返回 `state="server"`），数据共享由 PG 承担，**不需要 P2P 端口或共享文件夹**。
-- **单机模式完全不受影响**：不配 `HUB_API_URL` 时 hw.db + P2P 照旧工作。
+- **单机模式**：不配 `HUB_API_URL` 时完全本地（hw.db），不依赖任何网络组件。
 - **算法不复制**：BKT-lite 掌握度、SM-2 复习调度、热力图聚合等判定逻辑仍在 `homework_core::mistake` 内，PG 与 SQLite 共用同一份纯函数，不会漂移。学期 PDF 导出在 C/S 下是把服务端数据搬进内存 SQLite 后调同一份 `facade::export_pdf`。
 - 详见 [`docs/cs-p2p-server-migration-plan.md`](docs/cs-p2p-server-migration-plan.md)。
 
@@ -169,13 +167,6 @@ cargo test --workspace --release
 cargo build --workspace --release
 npm run build --prefix apps/desktop-vue          # vue-tsc + vite build
 cargo test --release --manifest-path bindings/android-uniffi/Cargo.toml
-```
-
-`crates/hub-p2p/tests/p2p_e2e.rs` 的 7 个双进程场景默认 `#[ignore]`，不进常规 `cargo test`。仓库当前没有 `src/bin/p2p_peer.rs`，二进制路径改由 `P2P_PEER_BIN` 在运行时提供；要跑这些场景时：
-
-```bash
-P2P_PEER_BIN=/path/to/p2p_peer \
-  cargo test --release -p hub-p2p --test p2p_e2e -- --ignored --nocapture
 ```
 
 ### Android 构建

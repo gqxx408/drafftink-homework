@@ -299,46 +299,6 @@ export interface TeacherCommentDto {
   updatedAt: string
 }
 
-// ── P2P 同事同步（与 Rust `P2pStatusDto` / `PeerDto` 对应）──
-
-/** P2P 状态：off=未启动（未登录或 HW_P2P=0）/ starting=装配中 / on=就绪 / error=降级单机 / server=C/S 模式由服务端共享，P2P 停用。 */
-export type P2pState = 'off' | 'starting' | 'on' | 'error' | 'server'
-
-/** 一位已信任同事（peers.json 的一行）。 */
-export interface PeerDto {
-  nodeId: string
-  displayName: string
-  lastSeen: string
-  lastAddr: string
-  classKeys: string[]
-}
-
-/** 状态栏数据源：节点身份、连上的同事、待确认名单、上次文件同步。 */
-export interface P2pStatusDto {
-  state: P2pState
-  peerId: string
-  displayName: string
-  /** 事件里带的学科（P2P 侧字符串，语文/数学/Chinese 都可能出现）。 */
-  subject: string
-  startedAt: string
-  /** 本机 libp2p 监听地址（同事拨号用这个）。 */
-  listenAddrs: string[]
-  /** 同步通道是否可用（null = 后台还没上报）。 */
-  connection: boolean | null
-  connected: number
-  peerNames: string[]
-  /** 待确认（TOFU）同事：昵称 + PeerId 前 8 位。 */
-  pending: string[]
-  trusted: PeerDto[]
-  /** 通道 B 共享目录（null = 未开启）。 */
-  syncFolder: string | null
-  /** [时刻, 收, 发]；null = 还没同步过。 */
-  lastFileSync: [string, number, number] | null
-  lastError: string | null
-  /** 装配失败原因（仅 state=error）。 */
-  bootError: string | null
-}
-
 /** 启动更新检测：Gitee release 信息（Rust updater::UpdateInfo 的镜像）。 */
 export interface AppUpdateInfo {
   tag: string

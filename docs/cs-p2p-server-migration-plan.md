@@ -7,6 +7,12 @@
 > 阶段 B 只把这 8 个命令的依赖切断（已达成）。
 > **阶段 D 修正**：原方案写「删除 `p2p_runtime` 模块」与「保留单机模式完整 P2P 能力」自相矛盾，
 > 核实结论是**不能删**——单机模式的 P2P 同步是产品立足点。C/S 模式下 P2P 改为停用（代码保留）。
+>
+> **2026-12-19 决策反转**：产品已全面转向 C/S，P2P 前端从未有 UI 入口、C/S 下纯空转，
+> 于是**移除了产品可见的 P2P 层**——桌面端 `p2p_runtime`、7 个 `p2p_*` 命令、前端 API/mock/类型、
+> `docker-compose.yml` 的 P2P e2e 配置。core 内的 `p2p/` 模块与 `hub-p2p-types` 保留：
+> 前者混着全系统依赖的事件 ID 纯函数（`hub_student_id`/`class_key_of`），后者承载
+> `TraceId`/`SignedEvent` 供手机 TCP 同步复用——删除它们等于重构中枢引擎，风险远大于收益。
 > 目标：消除「影子账号无班级归属」遗留，让 C/S 模式不再依赖本地 hw.db 的 P2P/class 数据。
 
 ## 1. 核心结论（先说判断）
@@ -112,7 +118,7 @@ hub-sdk 补对应 8 个方法；桌面 9 个命令加 `if mode == Server` 分支
 - ✅ **删影子账号**：删除 `ensure_local_shadow_user` 及全部本地教师行写入；服务端 login/register 响应带 `userId`（PG `users.id`），SDK 以独立字段 `pg_user_id` 保存，桌面直接用它当 `UserDto.id`。
 - ✅ **`get_correction_summary` 服务端化**：用已有 `submissions` 数据在 PG 侧聚合（`COUNT(*) FILTER (WHERE ...)` 替代 SQLite 的 `SUM(CASE WHEN ...)`）。
 - ✅ **PDF 导出适配 C/S**：新增 `materialize_class_for_report`——把服务端班级数据搬进**内存 SQLite**（用 core 自己的 `init_db_at` 迁移建表），再调同一份 `facade::export_pdf`。**搬数据而不是搬算法**，两端共用渲染代码、零漂移。保存逻辑抽成 `save_pdf_via_dialog` 供 xlsx/pdf 共用。
-- ❌ **不删 `p2p_runtime` / `hw-p2p`**：原方案此处自相矛盾（既说"删除模块"又说"保留单机模式完整 P2P 能力"）。核实结论是**不能删**——单机模式（未配 `HUB_API_URL`）的 P2P 同步是产品立足点，未配 URL 的用户完全依赖它。P2P 在 C/S 模式下改为**停用**（阶段 A：跳过启动、`p2p_status` 返回 `state="server"`、`p2p_cmd_tx` 返回明确错误），代码保留不动。
+- ⚠️ **不删 `p2p_runtime` / `hw-p2p`（2026-12-19 已部分反转）**：原判断是单机模式依赖 P2P 所以不能删；后来产品全面转 C/S、前端从未有 P2P UI，于是移除了产品可见层（桌面 runtime/命令/前端 API/docker-compose）。core 的 `p2p/` 与 `hub-p2p-types` 仍保留——它们是事件 ID 纯函数与跨产品契约类型，删了会破坏中枢引擎与手机同步。
 - ✅ 更新 `docs/` 与 README 的部署说明：C/S 模式只需 PG + hub-api，无需 P2P 端口/共享目录。
 
 **D 阶段落地后的 C/S 形态**：PG 是唯一权威库，hw.db 在 C/S 模式下不承载任何业务数据；单机模式 hw.db + P2P 完全照旧；两端都跑同一份领域算法（`homework_core::mistake`），只是数据来源不同。

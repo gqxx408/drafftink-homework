@@ -56,16 +56,12 @@ rust_xlsxwriter = "0.79"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 # 导出文件名 / 备份快照名的本地时间戳。
 chrono = { version = "0.4", features = ["std", "clock"] }
-# ── P2P 同事同步（节点生命周期接进 Tauri，见 src/p2p_runtime.rs）──
-# hub-core：hub.db 的 SharedStore/SqliteStore（P2P 事件流水那本账）。
-# hub-p2p：libp2p 节点与信任闸门的类型（TrustedPeers 等）。
+# hub-core：hub.db 的 SharedStore/SqliteStore（本地事件流水账）。
 hub-core = { workspace = true }
-hub-p2p = { workspace = true }
 uniffi = "0.32"
 
 # ── 集成测试（自 egui 桌面版 apps/desktop 迁入的内核路径 e2e）──
-# smoke.rs（11 步主链路冒烟）与 p2p_sync.rs（双节点 P2P 联调）打的都是
-# homework-core / hub-core / hub-p2p 的真实生产路径，与 GUI 无关。
+# smoke.rs 打的是 homework-core / hub-core 的真实生产路径，与 GUI 无关。
 [dev-dependencies]
 anyhow = { workspace = true }
 tempfile = "3"

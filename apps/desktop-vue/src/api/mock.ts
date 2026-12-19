@@ -416,23 +416,4 @@ export function classHeatmap(_classId: number, subject: string): ClassHeatmapDto
   }
 }
 
-/** P2P 状态（浏览器预览）：演示「已就绪 + 一位待确认同事」的样子。 */
-export function p2pStatus(): import('@/types').P2pStatusDto {
-  return {
-    state: 'on',
-    peerId: '12D3KooWMockPreviewPeerId0000000000000000000000',
-    displayName: '王老师',
-    subject: 'Math',
-    startedAt: '09:12:03',
-    listenAddrs: ['/ip4/192.168.1.23/tcp/4002/p2p/12D3KooWMock'],
-    connection: false,
-    connected: 0,
-    peerNames: [],
-    pending: ['李老师#12D3KooW'],
-    trusted: [],
-    syncFolder: null,
-    lastFileSync: null,
-    lastError: null,
-    bootError: null,
-  }
-}
+

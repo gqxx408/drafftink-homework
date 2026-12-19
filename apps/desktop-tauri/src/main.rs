@@ -13,10 +13,8 @@
 //!   越权（班级不属于当前账号）直接挡下，保证多教师数据隔离。
 
 use std::collections::HashMap;
-use std::str::FromStr;
 
 use homework_core::commands::facade;
-use homework_core::commands::{HubCommand, HubSyncItem};
 use homework_core::db::models::{ExamType, WrongQuestion};
 use homework_core::mistake::{ClassHeatmap, KpMasteryView, RedoResult, ReviewItem};
 use serde::Serialize;
@@ -26,7 +24,6 @@ use tauri::Manager;
 use tauri::State;
 
 mod grades_ods;
-mod p2p_runtime;
 mod updater;
 
 /// 跨进程单例：持有 homework-core 的连接池 + 当前登录教师（内存会话态，进程级）。
@@ -37,9 +34,6 @@ struct AppState {
     current_user: Mutex<Option<LoggedInUser>>,
     /// hw.db 所在目录（`./data`），供导出/备份等「写文件」命令定位。
     data_dir: std::path::PathBuf,
-    /// P2P 节点生命周期（登录后启动；未就绪时单机模式照常可用）。
-    /// 用 `Arc` 是因为启动 P2P 的后台任务要回写这个槽位，而 `State` 只能借用。
-    p2p: Arc<Mutex<p2p_runtime::P2pSlot>>,
     /// hub REST 会话（双登录成功后写入）。`HubClient` 内部持 token，可共享 clone。
     /// `None` = 未连 hub / 登录失败降级，此时 mode=Server 会自动回落本地。
     hub_client: Arc<Mutex<Option<hub_sdk::HubClient>>>,
@@ -272,8 +266,6 @@ async fn login(
         username: login_name,
         display_name: display_name.clone(),
     });
-    // 登录之后才启动 P2P：节点要向同事自报姓名（见 p2p_runtime 模块头）。
-    start_p2p(&state, &display_name);
     Ok(dto)
 }
 
@@ -319,7 +311,6 @@ async fn register(
         username: login_name,
         display_name: display_name.clone(),
     });
-    start_p2p(&state, &display_name);
     Ok(dto)
 }
 
@@ -583,18 +574,9 @@ async fn save_submissions_bulk(
             value: d.value,
         })
         .collect();
-    // 先按 (作业, 学生) 去重：老师一次可能拖动选区批量改，同一格会送来好几条 delta。
-    let mut pairs: Vec<(i32, i32)> = deltas
-        .iter()
-        .map(|d| (d.assignment_id, d.student_id))
-        .collect();
-    pairs.sort_unstable();
-    pairs.dedup();
     facade::upsert_submissions_bulk(&state.pool, class_id, deltas)
         .await
         .map_err(|e| e.to_string())?;
-    // 落库成功后才广播：顺序反了会把「还没存进去的分数」发给同事。
-    broadcast_grades(&state, &pairs).await;
     Ok(())
 }
 
@@ -1874,279 +1856,6 @@ async fn ack_warning(
         .map_err(|e| e.to_string())
 }
 
-// ───────────────────────────── P2P（同事同步） ─────────────────────────────
-
-/// P2P 状态（状态栏数据源）。**未登录也能查**——界面要显示「未登录 / 未启动」。
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct P2pStatusDto {
-    /// `off`（未启动）/ `starting`（装配中）/ `on`（就绪）/ `error`（降级为单机）/
-    /// `server`（C/S 模式：数据由服务端 PG 共享，P2P 停用）。
-    state: String,
-    peer_id: String,
-    display_name: String,
-    subject: String,
-    started_at: String,
-    /// 本机监听的 libp2p 地址（同事拨号用的就是这个）。
-    listen_addrs: Vec<String>,
-    /// 同步通道是否可用（None = 还没上报）。
-    connection: Option<bool>,
-    connected: usize,
-    peer_names: Vec<String>,
-    /// 待确认（TOFU）同事：昵称 + PeerId 前 8 位。
-    pending: Vec<String>,
-    trusted: Vec<p2p_runtime::PeerDto>,
-    /// 通道 B 共享目录（None = 未开启）。
-    sync_folder: Option<String>,
-    last_file_sync: Option<(String, usize, u64)>,
-    last_error: Option<String>,
-    /// 装配失败时的原因（`state = "error"` 才有）。
-    boot_error: Option<String>,
-}
-
-/// 克隆一份运行时句柄（`Arc` 克隆后立刻放锁，绝不跨 `.await` 持锁）。
-fn p2p_runtime_of(state: &AppState) -> Option<Arc<p2p_runtime::P2pRuntime>> {
-    let guard = match state.p2p.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
-    match &*guard {
-        p2p_runtime::P2pSlot::On { rt, .. } => Some(Arc::clone(rt)),
-        _ => None,
-    }
-}
-
-/// 装配失败的原因（`None` = 没失败过）。
-fn p2p_boot_error(state: &AppState) -> Option<String> {
-    let guard = match state.p2p.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
-    match &*guard {
-        p2p_runtime::P2pSlot::Failed(msg) => Some(msg.clone()),
-        _ => None,
-    }
-}
-
-/// P2P 状态快照。
-#[tauri::command(rename_all = "camelCase")]
-async fn p2p_status(state: State<'_, AppState>) -> Result<P2pStatusDto, String> {
-    let mut dto = P2pStatusDto {
-        state: "off".to_string(),
-        peer_id: String::new(),
-        display_name: String::new(),
-        subject: String::new(),
-        started_at: String::new(),
-        listen_addrs: Vec::new(),
-        connection: None,
-        connected: 0,
-        peer_names: Vec::new(),
-        pending: Vec::new(),
-        trusted: Vec::new(),
-        sync_folder: None,
-        last_file_sync: None,
-        last_error: None,
-        boot_error: None,
-    };
-    // C/S 模式：P2P 故意不启（见 start_p2p）。明确回报 server，不再显示空转假状态。
-    if is_cp_mode() {
-        dto.state = "server".to_string();
-        dto.boot_error = Some("C/S 模式：数据由服务端共享，无需 P2P".to_string());
-        return Ok(dto);
-    }
-    if let Some(msg) = p2p_boot_error(&state) {
-        dto.state = "error".to_string();
-        dto.boot_error = Some(msg);
-        return Ok(dto);
-    }
-    let Some(rt) = p2p_runtime_of(&state) else { return Ok(dto) };
-    dto.state = "on".to_string();
-    dto.peer_id = rt.peer_id.clone();
-    dto.display_name = rt.display_name.clone();
-    dto.subject = rt.subject.clone();
-    dto.started_at = rt.started_at.clone();
-    dto.sync_folder = rt.sync.sync_folder();
-    dto.trusted = rt.peers.trusted().into_iter().map(Into::into).collect();
-    let cache = rt
-        .status
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_else(|p| p.into_inner().clone());
-    dto.connection = cache.connection;
-    dto.connected = cache.connected;
-    dto.peer_names = cache.peer_names;
-    dto.pending = cache.pending;
-    dto.last_file_sync = cache.last_file_sync;
-    dto.last_error = cache.last_error;
-    dto.listen_addrs = rt.node.my_addrs();
-    Ok(dto)
-}
-
-/// 取 UI → worker 的命令通道（P2P 未就绪时给一句人话，而不是静默丢弃）。
-async fn p2p_cmd_tx(state: &AppState) -> Result<tokio::sync::mpsc::Sender<HubCommand>, String> {
-    // C/S 模式：P2P 故意不启，所有 p2p_* 操作给明确提示，绝不操作空转节点。
-    if is_cp_mode() {
-        return Err("C/S 模式：数据由服务端共享，无需 P2P 操作".to_string());
-    }
-    let tx = {
-        let guard = match state.p2p.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        match &*guard {
-            p2p_runtime::P2pSlot::On { tx, .. } => Some(tx.clone()),
-            p2p_runtime::P2pSlot::Starting => None,
-            p2p_runtime::P2pSlot::Failed(msg) => {
-                return Err(format!("P2P 未启动（{msg}），本机处于单机模式"));
-            }
-            p2p_runtime::P2pSlot::Off => None,
-        }
-    };
-    tx.ok_or_else(|| "P2P 还在启动，请稍后再试（不影响本机使用）".to_string())
-}
-
-/// 信任一位待确认同事（TOFU）：写 peers.json + 立刻拨号开始同步。
-#[tauri::command(rename_all = "camelCase")]
-async fn p2p_trust_peer(state: State<'_, AppState>, node_id: String) -> Result<(), String> {
-    let tx = p2p_cmd_tx(&state).await?;
-    tx.send(HubCommand::TrustPeer { node_id })
-        .await
-        .map_err(|e| format!("同步后台不在线：{e}"))
-}
-
-/// 忽略一位待确认同事（下次见到还会再问）。
-#[tauri::command(rename_all = "camelCase")]
-async fn p2p_dismiss_peer(state: State<'_, AppState>, node_id: String) -> Result<(), String> {
-    let tx = p2p_cmd_tx(&state).await?;
-    tx.send(HubCommand::DismissPeer { node_id })
-        .await
-        .map_err(|e| format!("同步后台不在线：{e}"))
-}
-
-/// 手动触发一轮网段扫描（状态栏「🔄 刷新同事」）。
-#[tauri::command(rename_all = "camelCase")]
-async fn p2p_rescan(state: State<'_, AppState>) -> Result<(), String> {
-    let tx = p2p_cmd_tx(&state).await?;
-    tx.send(HubCommand::RescanPeers)
-        .await
-        .map_err(|e| format!("同步后台不在线：{e}"))
-}
-
-/// 立即跑一轮离线事件包导入（通道 B；未配置共享目录时是空转）。
-#[tauri::command(rename_all = "camelCase")]
-async fn p2p_sync_now(state: State<'_, AppState>) -> Result<(), String> {
-    let tx = p2p_cmd_tx(&state).await?;
-    tx.send(HubCommand::FileSyncNow)
-        .await
-        .map_err(|e| format!("同步后台不在线：{e}"))
-}
-
-/// 手动添加同事：对 `addr`（形如 `192.168.1.105:4001`）握手，成功即信任并拨号。
-/// 老师亲手填地址 = 明确表达信任，所以不进待确认名单。
-#[tauri::command(rename_all = "camelCase")]
-async fn p2p_add_peer(state: State<'_, AppState>, addr: String) -> Result<(), String> {
-    let tx = p2p_cmd_tx(&state).await?;
-    tx.send(HubCommand::AddPeerManual { addr })
-        .await
-        .map_err(|e| format!("同步后台不在线：{e}"))
-}
-
-/// 设置共享交换目录（通道 B）。空串 = 关闭文件同步。
-#[tauri::command(rename_all = "camelCase")]
-async fn p2p_set_sync_folder(state: State<'_, AppState>, path: String) -> Result<(), String> {
-    let tx = p2p_cmd_tx(&state).await?;
-    tx.send(HubCommand::SetSyncFolder { path })
-        .await
-        .map_err(|e| format!("同步后台不在线：{e}"))
-}
-
-// ───────────────────────────── 启动 ─────────────────────────────
-
-/// 登录后拉起 P2P 全套（身份 → hub.db → 节点 → 信任闸门 → 发现层 → 两条后台循环）。
-///
-/// 真正的装配与状态机在 [p2p_runtime::ensure_started]（可单测）；这里只做转发。
-///
-/// C/S 模式（配了 HUB_API_URL）直接跳过：班级/成绩都在服务端 PG，
-/// 本地 hw.db 没有班级行，`load_class_keys` 只会拿到空 topic——节点是空转的。
-/// 启它只会让状态栏谎报「已连接同事」，还占一个发现端口。见迁移方案阶段 A。
-fn start_p2p(state: &State<'_, AppState>, display_name: &str) {
-    if is_cp_mode() {
-        tracing::info!("C/S 模式：数据由服务端 PG 共享，P2P 停用（单机模式不受影响）");
-        return;
-    }
-    p2p_runtime::ensure_started(
-        &state.p2p,
-        state.pool.clone(),
-        state.data_dir.clone(),
-        display_name.to_string(),
-    );
-}
-
-/// 把刚改过的成绩广播给同事（P2P 未就绪时静默跳过——本机数据已落库，
-/// 同步是可选项，绝不能因为它没启动就让老师存不进去）。
-///
-/// 只广播「成绩/缺交」两类：订正状态、等第是本机教学细节，同事不需要。
-async fn broadcast_grades(state: &State<'_, AppState>, pairs: &[(i32, i32)]) {
-    if pairs.is_empty() {
-        return;
-    }
-    let tx = {
-        let guard = match state.p2p.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        match &*guard {
-            p2p_runtime::P2pSlot::On { tx, .. } => Some(tx.clone()),
-            _ => None,
-        }
-    };
-    let Some(tx) = tx else { return };
-
-    let mut items: Vec<HubSyncItem> = Vec::with_capacity(pairs.len());
-    for (assignment_id, student_id) in pairs {
-        // 读**落库后**的那一行：前端可能只改了「订正」而没碰分数，
-        // 成绩没变就不该重发事件。
-        let row = sqlx::query(
-            "SELECT s.student_number, a.exam_type, sub.score, sub.status
-             FROM submissions sub
-             JOIN students s ON s.id = sub.student_id
-             JOIN assignments a ON a.id = sub.assignment_id
-             WHERE sub.assignment_id = ? AND sub.student_id = ?",
-        )
-        .bind(assignment_id)
-        .bind(student_id)
-        .fetch_optional(&state.pool)
-        .await;
-        let Ok(Some(row)) = row else { continue };
-        use sqlx::Row;
-        let status: String = row.get("status");
-        let score_text: Option<String> = row.get("score");
-        items.push(HubSyncItem {
-            student_number: row.get("student_number"),
-            assignment_id: assignment_id.to_string(),
-            exam_type: parse_exam_type(row.get::<String, _>("exam_type").as_str()),
-            // 未交/无分 → 缺交事件；A/B/C 等第文本这里传 None（不当成 0 分发出去）。
-            score: if status == "未交" {
-                None
-            } else {
-                score_text.as_deref().and_then(|s| s.trim().parse::<f32>().ok())
-            },
-        });
-    }
-    if items.is_empty() {
-        return;
-    }
-    // 通道满了就丢掉这一批：广播失败不该阻塞界面（worker 下个心跳会再报健康状态）。
-    if let Err(e) = tx.send(HubCommand::SyncBatch { items }).await {
-        println!("⚠️ 成绩广播未送出（{e}）：本机数据已保存，同事稍后靠重传补齐");
-    }
-}
-
-/// 落库字符串 → `ExamType`（认不出一律 `Regular`，与内核 `parse_work_type` 同款兜底）。
-fn parse_exam_type(s: &str) -> ExamType {
-    ExamType::from_str(s).unwrap_or(ExamType::Regular)
-}
-
 /// 从 `sqlite://<path>` 形式的 URL 取 hw.db 所在目录，拼出 `data/backups`。
 fn backups_dir_of(db_url: &str) -> Option<std::path::PathBuf> {
     let path = std::path::Path::new(db_url.trim_start_matches("sqlite://"));
@@ -2231,7 +1940,6 @@ fn main() {
                 pool: pool.clone(),
                 current_user: Mutex::new(None),
                 data_dir,
-                p2p: Arc::new(Mutex::new(p2p_runtime::P2pSlot::Off)),
                 hub_client: Arc::new(Mutex::new(None)),
                 mode: Mode::from_env(),
             });            // 自动备份：启动补当天快照 + 每小时检查跨天（data/backups/，保留 14 份）
@@ -2286,15 +1994,7 @@ fn main() {
             save_teacher_comment,
             // 订正追踪 / 预警确认
             get_correction_summary,
-            ack_warning,
-            // P2P 同事同步（登录后自动启动；未就绪时单机模式照常）
-            p2p_status,
-            p2p_trust_peer,
-            p2p_dismiss_peer,
-            p2p_rescan,
-            p2p_sync_now,
-            p2p_add_peer,
-            p2p_set_sync_folder
+            ack_warning
         ])
         .run(tauri::generate_context!())
         .expect("error while running drafftink tauri application");

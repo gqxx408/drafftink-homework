@@ -22,7 +22,6 @@ import type {
   WrongQuestionDto,
   XlsxImportReportDto,
   CorrectionRowDto,
-  P2pStatusDto,
   TeacherCommentDto,
   AnalyzerExamDto,
   AnalyzerStudentDto,
@@ -348,50 +347,6 @@ export async function analyzerGrowthCurve(code: string): Promise<AnalyzerCurveDt
 export async function ackWarning(warningId: string): Promise<boolean> {
   if (!isTauri) return true
   return invoke('ack_warning', { warningId })
-}
-
-// ── P2P 同事同步（节点生命周期在登录后自动启动）──
-
-/** P2P 状态快照：off（未登录/已关闭）/ starting / on / error（降级单机）。 */
-export async function p2pStatus(): Promise<P2pStatusDto> {
-  if (!isTauri) return mock.p2pStatus()
-  return invoke('p2p_status')
-}
-
-/** 信任一位待确认同事（TOFU）：写 peers.json + 立刻拨号。 */
-export async function p2pTrustPeer(nodeId: string): Promise<void> {
-  if (!isTauri) return
-  return invoke('p2p_trust_peer', { nodeId })
-}
-
-/** 忽略一位待确认同事（下次见到还会再问）。 */
-export async function p2pDismissPeer(nodeId: string): Promise<void> {
-  if (!isTauri) return
-  return invoke('p2p_dismiss_peer', { nodeId })
-}
-
-/** 手动触发一轮网段扫描（「🔄 刷新同事」）。 */
-export async function p2pRescan(): Promise<void> {
-  if (!isTauri) return
-  return invoke('p2p_rescan')
-}
-
-/** 立即跑一轮离线事件包导入（通道 B）。 */
-export async function p2pSyncNow(): Promise<void> {
-  if (!isTauri) return
-  return invoke('p2p_sync_now')
-}
-
-/** 手动添加同事（对 `192.168.1.105:4001` 握手，成功即信任）。 */
-export async function p2pAddPeer(addr: string): Promise<void> {
-  if (!isTauri) return
-  return invoke('p2p_add_peer', { addr })
-}
-
-/** 设置共享交换目录（通道 B）；传空串关闭。 */
-export async function p2pSetSyncFolder(path: string): Promise<void> {
-  if (!isTauri) return
-  return invoke('p2p_set_sync_folder', { path })
 }
 
 /**
