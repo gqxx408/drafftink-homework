@@ -350,3 +350,10 @@ export interface AppUpdateInfo {
   /** Gitee release 页面：附件未补挂时引导老师去这里手动下载。 */
   releaseUrl: string
 }
+
+/** 当前生效的服务器地址及其来源。 */
+export interface HubApiUrlConfig {
+  url: string
+  /** environment（系统环境变量，优先级高）/ config（配置文件）/ none（单机模式）。 */
+  source: 'environment' | 'config' | 'none'
+}

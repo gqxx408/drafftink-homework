@@ -6,25 +6,34 @@
 # 国内出口快得多，所以 CI 只建 Gitee release 外壳，附件交给本机补挂。
 #
 # 前置：
-#   - GITEE_TOKEN 环境变量（Gitee 私人令牌，需 repos 权限）
+#   - Gitee 私人令牌（需 repos 权限），两种传法任选：
+#       ① 第二参数（PowerShell 友好，推荐）：bash scripts/sync-gitee-assets.sh <tag> <token>
+#       ② 环境变量（Git Bash）：GITEE_TOKEN=<token> bash scripts/sync-gitee-assets.sh <tag>
 #   - gh CLI 已登录 GitHub（`gh auth login`）
-#   - jq / python3（用 python3 解析 JSON，不强依赖 jq）
+#   - python3 或 python（解析 JSON，不强依赖 jq）
 #
-# 用法：GITEE_TOKEN=<token> bash scripts/sync-gitee-assets.sh <tag>
-# 例：  GITEE_TOKEN=xxx bash scripts/sync-gitee-assets.sh stable-261218-1
+# 例（PowerShell）：
+#   bash scripts/sync-gitee-assets.sh stable-261218-1 <token>
+# 例（Git Bash）：
+#   GITEE_TOKEN=<token> bash scripts/sync-gitee-assets.sh stable-261218-1
 #
 # 幂等：先查 Gitee 已有附件，同名且大小一致就跳过；重跑安全。
 # 配额：Gitee 免费版单文件 ≤100MB、单仓库附件总计 ≤1GB，超限会 400，
 #       需到 Gitee 网页删除旧版本附件释放空间。
 set -euo pipefail
 
-TAG="${1:?用法: sync-gitee-assets.sh <tag>}"
+TAG="${1:?用法: sync-gitee-assets.sh <tag> [token]}"
+# token 两种来源：第二参数优先（PowerShell 里 $env: 设的变量常传不进 bash 子进程），
+# 其次环境变量（Git Bash 常用）。
+GITEE_TOKEN="${2:-${GITEE_TOKEN:-}}"
 OWNER="gqxx408"
 REPO="drafftink-homework"
 API="https://gitee.com/api/v5/repos/${OWNER}/${REPO}"
 
-if [ -z "${GITEE_TOKEN:-}" ]; then
-  echo "GITEE_TOKEN 未设置" >&2
+if [ -z "${GITEE_TOKEN}" ]; then
+  echo "GITEE_TOKEN 未设置。用法：" >&2
+  echo "  PowerShell: bash scripts/sync-gitee-assets.sh ${TAG} <token>" >&2
+  echo "  Git Bash:   GITEE_TOKEN=<token> bash scripts/sync-gitee-assets.sh ${TAG}" >&2
   exit 1
 fi
 command -v gh >/dev/null 2>&1 || { echo "需要 gh CLI（gh auth login 先登录）" >&2; exit 1; }

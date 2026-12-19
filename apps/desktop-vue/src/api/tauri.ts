@@ -28,6 +28,7 @@ import type {
   AnalyzerStudentDto,
   AnalyzerCurveDto,
   AppUpdateInfo,
+  HubApiUrlConfig,
 } from '@/types'
 
 // ── 鉴权 ──
@@ -409,4 +410,16 @@ export async function downloadAppUpdate(
 ): Promise<string> {
   if (!isTauri) throw new Error('浏览器预览模式不支持下载更新')
   return invoke('download_app_update', { assetName, url })
+}
+
+/** 读取当前生效的服务器地址（环境变量或配置文件）。 */
+export async function getHubApiUrl(): Promise<HubApiUrlConfig> {
+  if (!isTauri) return { url: '', source: 'none' }
+  return invoke('get_hub_api_url')
+}
+
+/** 保存服务器地址；空串 = 清空回到单机模式。重启 App 后生效。 */
+export async function setHubApiUrl(url: string): Promise<void> {
+  if (!isTauri) throw new Error('浏览器预览模式不支持保存服务器配置')
+  return invoke('set_hub_api_url', { url })
 }

@@ -43,4 +43,6 @@ export {
   p2pSetSyncFolder,
   checkAppUpdate,
   downloadAppUpdate,
+  getHubApiUrl,
+  setHubApiUrl,
 } from './tauri'

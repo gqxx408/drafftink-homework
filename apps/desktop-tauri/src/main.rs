@@ -1776,6 +1776,40 @@ fn reveal_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// 读取当前生效的服务器地址（含来源，供登录页展示）。
+/// 环境变量优先于配置文件——与 apply_hub_config 的口径一致。
+#[tauri::command(rename_all = "camelCase")]
+fn get_hub_api_url(state: State<'_, AppState>) -> serde_json::Value {
+    let env_url = std::env::var("HUB_API_URL").ok().filter(|s| !s.trim().is_empty());
+    let file_url = std::fs::read_to_string(state.data_dir.join("config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|c| c.get("hubApiUrl").and_then(|v| v.as_str()).map(str::to_string))
+        .filter(|s| !s.trim().is_empty());
+    let effective = env_url.clone().or_else(|| file_url.clone()).unwrap_or_default();
+    serde_json::json!({
+        "url": effective,
+        "source": if env_url.is_some() { "environment" } else if file_url.is_some() { "config" } else { "none" },
+    })
+}
+
+/// 保存服务器地址到 data/config.json。空串 = 清空（回到单机模式）。
+/// 改地址需重启 App 生效——Mode 在启动时读一次，运行期不变。
+#[tauri::command(rename_all = "camelCase")]
+fn set_hub_api_url(state: State<'_, AppState>, url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.is_empty() && !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("服务器地址必须以 http:// 或 https:// 开头".into());
+    }
+    let path = state.data_dir.join("config.json");
+    std::fs::create_dir_all(path.parent().unwrap_or(std::path::Path::new(".")))
+        .map_err(|e| format!("创建配置目录失败：{e}"))?;
+    let cfg = serde_json::json!({ "hubApiUrl": trimmed });
+    let text = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| format!("保存配置失败：{e}"))?;
+    Ok(())
+}
+
 /// 启动时检查 Gitee release 是否有比本机构建更新的版本。
 /// 本地开发构建（未注入 BUILD_TIME）返回 None，前端据此不显示任何提示。
 #[tauri::command(rename_all = "camelCase")]
@@ -2135,11 +2169,45 @@ async fn backup_loop(pool: SqlitePool, dir: std::path::PathBuf) {
     }
 }
 
+/// 服务器地址配置文件：与 hw.db 同目录的 `config.json`。
+/// 老师从登录页填地址后写这里；启动时在 `Mode::from_env()` 之前注入环境变量。
+fn hub_config_path(db_url: &str) -> std::path::PathBuf {
+    let dir = std::path::Path::new(db_url.trim_start_matches("sqlite://"))
+        .parent()
+        .unwrap_or(std::path::Path::new("."));
+    dir.join("config.json")
+}
+
+/// 启动时把配置文件里的 HUB_API_URL 注入环境变量（仅当环境变量未显式设置）。
+/// 系统环境变量优先——部署脚本/CI 设的值不该被 UI 配置覆盖。
+fn apply_hub_config(db_url: &str) {
+    if std::env::var("HUB_API_URL").is_ok() {
+        return;
+    }
+    let path = hub_config_path(db_url);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(cfg) = serde_json::from_str::<serde_json::Value>(&text) else {
+        eprintln!("⚠️ 服务器配置 {} 不是合法 JSON，忽略", path.display());
+        return;
+    };
+    if let Some(url) = cfg.get("hubApiUrl").and_then(|v| v.as_str()) {
+        if !url.trim().is_empty() {
+            std::env::set_var("HUB_API_URL", url.trim());
+        }
+    }
+}
+
 fn main() {
     // DB 路径：默认与 egui 桌面端共享 `./data/hw.db`，可用 `HW_DB_URL` 覆盖
     // （例如 `sqlite:///abs/path/to/hw.db`）以便只读网格直接看真实教师数据。
     let db_url =
         std::env::var("HW_DB_URL").unwrap_or_else(|_| "sqlite://./data/hw.db".to_string());
+
+    // 必须在 Builder/setup 之前：AppState.mode 与 is_cp_mode() 都从环境变量读，
+    // 晚注入会导致本次启动仍按单机模式运行（老师改了地址却要重启两次）。
+    apply_hub_config(&db_url);
 
     tauri::Builder::default()
         // 原生「另存为」对话框：导出学期总评时让用户自己挑保存位置。
@@ -2207,6 +2275,9 @@ fn main() {
             analyzer_list_students,
             analyzer_growth_curve,
             reveal_path,
+            // 服务器地址配置（登录页）：读当前生效值 / 保存后重启生效
+            get_hub_api_url,
+            set_hub_api_url,
             // 启动时更新检测（Gitee release）：检测 + 下载安装包
             check_app_update,
             download_app_update,

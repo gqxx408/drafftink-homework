@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { login, register } from '@/api'
+import { login, register, getHubApiUrl, setHubApiUrl } from '@/api'
 import { store } from '@/store'
+import type { HubApiUrlConfig } from '@/types'
 
 type Mode = 'login' | 'register'
 
@@ -19,10 +20,36 @@ const displayName = ref('')
 const error = ref('')
 const busy = ref(false)
 
-onMounted(() => {
+// 服务器地址配置：留空 = 单机模式；填了 = C/S 模式连服务端。
+const hubUrl = ref('')
+const hubSource = ref<HubApiUrlConfig['source']>('none')
+const hubSaved = ref(false)
+const hubMsg = ref('')
+
+onMounted(async () => {
   // 已登录则直接进班级页（避免停留在登录页）
   if (store.currentUser) router.replace('/classes')
+  try {
+    const cfg = await getHubApiUrl()
+    hubUrl.value = cfg.url
+    hubSource.value = cfg.source
+  } catch {
+    /* 读不到就当单机模式，不阻断登录 */
+  }
 })
+
+async function saveHubUrl() {
+  hubMsg.value = ''
+  try {
+    await setHubApiUrl(hubUrl.value.trim())
+    hubSaved.value = true
+    hubMsg.value = hubUrl.value.trim()
+      ? '已保存。请关闭并重新打开软件，新地址才会生效。'
+      : '已清空，重启后将回到单机模式。'
+  } catch (e) {
+    hubMsg.value = '保存失败：' + String(e)
+  }
+}
 
 function switchTo(m: Mode) {
   mode.value = m
@@ -79,6 +106,39 @@ async function doRegister() {
     <div class="card">
       <h1>drafftink 作业管理</h1>
       <p class="sub">Rust · Axum · Tauri 全栈 · 教师登录入口</p>
+
+      <!-- 服务器地址：留空 = 单机；填了 = C/S 模式连服务端 -->
+      <div class="server-box">
+        <div class="server-head">
+          <span>服务器地址</span>
+          <span class="server-mode" :class="'src-' + hubSource">
+            {{
+              hubSource === 'environment'
+                ? '系统环境变量'
+                : hubSource === 'config'
+                  ? '本机配置'
+                  : '单机模式'
+            }}
+          </span>
+        </div>
+        <input
+          v-model="hubUrl"
+          class="server-input"
+          type="text"
+          placeholder="留空 = 单机模式；如 http://192.168.1.10:8080"
+          @input="hubSaved = false"
+        />
+        <button class="server-save" :disabled="hubSource === 'environment'" @click="saveHubUrl">
+          保存
+        </button>
+        <p v-if="hubSource === 'environment'" class="server-tip">
+          当前地址由系统环境变量指定，此处不可改；清除该环境变量后可在此设置。
+        </p>
+        <p v-else-if="hubMsg" class="server-tip">{{ hubMsg }}</p>
+        <p v-else class="server-tip">
+          多人共享数据时填服务端地址，重启软件生效；留空则完全离线使用。
+        </p>
+      </div>
 
       <!-- 登录 / 注册 分形态：显示名只在注册时出现 -->
       <div class="tabs">
@@ -163,6 +223,63 @@ h1 {
   margin: 6px 0 18px;
   color: var(--muted);
   font-size: 12px;
+}
+.server-box {
+  margin-bottom: 18px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+.server-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.server-mode {
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+.server-mode.src-config {
+  color: #4090ff;
+  border-color: #4090ff;
+}
+.server-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+}
+.server-save {
+  margin-top: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+}
+.server-save:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.server-tip {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.5;
 }
 .tabs {
   display: flex;
