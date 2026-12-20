@@ -170,6 +170,23 @@ const attendanceStats = computed(() => {
   const rows = timeline.value
   const count = (s: string) => rows.filter((t) => t.status === s).length
   const exempt = count('免做')
+  // timeline 按日期倒序（最新在前）；连续缺交 = 从最新往前数未交。
+  let currentMissingStreak = 0
+  for (const t of rows) {
+    if (t.status === '未交') currentMissingStreak++
+    else break
+  }
+  // 最长按时 streak：遍历全序列，遇「已交」累加、其余清零，取历史最大。
+  let run = 0
+  let bestOnTimeStreak = 0
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i].status === '已交') {
+      run++
+      bestOnTimeStreak = Math.max(bestOnTimeStreak, run)
+    } else {
+      run = 0
+    }
+  }
   return {
     total: rows.length,
     due: rows.length - exempt,
@@ -177,6 +194,8 @@ const attendanceStats = computed(() => {
     late: count('补交'),
     missing: count('未交'),
     exempt,
+    currentMissingStreak,
+    bestOnTimeStreak,
   }
 })
 
@@ -393,10 +412,16 @@ function goAssignment(id: number) {
 
           <div class="attendance-stats">
             <span>应交 <b>{{ attendanceStats.due }}</b></span>
-            <span class="stat-ok">已交 <b>{{ attendanceStats.submitted }}</b></span>
-            <span class="stat-late">补交 <b>{{ attendanceStats.late }}</b></span>
-            <span class="stat-miss">未交 <b>{{ attendanceStats.missing }}</b></span>
-            <span v-if="attendanceStats.exempt" class="stat-exempt">免做 <b>{{ attendanceStats.exempt }}</b></span>
+            <span class="stat-ok">按时 <b>{{ attendanceStats.submitted }}</b></span>
+            <span class="stat-late">迟交 <b>{{ attendanceStats.late }}</b></span>
+            <span class="stat-miss">缺交 <b>{{ attendanceStats.missing }}</b></span>
+            <span v-if="attendanceStats.exempt" class="stat-exempt">豁免 <b>{{ attendanceStats.exempt }}</b></span>
+          </div>
+          <div class="streak-row">
+            <span :class="{ 'streak-bad': attendanceStats.currentMissingStreak >= 2 }">
+              连续缺交 <b>{{ attendanceStats.currentMissingStreak }}</b> 次
+            </span>
+            <span class="streak-good">最长按时连续 <b>{{ attendanceStats.bestOnTimeStreak }}</b> 次</span>
           </div>
 
           <div class="missing-block">
@@ -1008,6 +1033,20 @@ function goAssignment(id: number) {
 .attendance-stats .stat-late b { color: var(--level-warn); }
 .attendance-stats .stat-miss b { color: var(--level-urgent); }
 .attendance-stats .stat-exempt b { color: var(--muted); }
+.streak-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 12px;
+  color: var(--muted);
+  margin: 0 0 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--panel-2);
+}
+.streak-row b { color: var(--text); font-variant-numeric: tabular-nums; }
+.streak-row .streak-bad b { color: var(--level-urgent); }
+.streak-row .streak-good b { color: var(--level-ok); }
 .missing-block {
   margin-bottom: 12px;
 }

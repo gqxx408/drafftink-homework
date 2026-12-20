@@ -10,6 +10,8 @@ import GradesView from '@/views/GradesView.vue'
 import MistakeView from '@/views/MistakeView.vue'
 import KpManageView from '@/views/KpManageView.vue'
 import HeatmapView from '@/views/HeatmapView.vue'
+import SubmissionHeatmapView from '@/views/SubmissionHeatmapView.vue'
+import BatchEntryView from '@/views/BatchEntryView.vue'
 import LoginView from '@/views/LoginView.vue'
 import { store } from '@/store'
 
@@ -32,6 +34,8 @@ const router = createRouter({
     { path: '/grades', name: 'grades', component: GradesView },
     { path: '/mistakes', name: 'mistakes', component: MistakeView },
     { path: '/heatmap', name: 'heatmap', component: HeatmapView },
+    { path: '/submissions', name: 'submissions', component: SubmissionHeatmapView },
+    { path: '/batch-entry', name: 'batch-entry', component: BatchEntryView },
     { path: '/kp-manage', name: 'kp-manage', component: KpManageView },
     // 旧「预警」路由改为跳转新的预警工作台（保留外链兼容）。
     { path: '/warnings', redirect: '/alerts' },
