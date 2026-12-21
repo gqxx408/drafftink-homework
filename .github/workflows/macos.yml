@@ -1,0 +1,82 @@
+name: Build macOS (manual)
+
+# macOS 构建从主 CI 拆出的原因：GitHub 免费额度下 macOS runner 是 10x 计费，
+# 队列拥堵时会被直接 cancelled（实测两次恰好 15 分钟无 steps 被取消）。
+# continue-on-error 保护不了 cancelled 状态，会让主 CI 整体变红。
+# 本 workflow 只在手动触发时跑，产物作为 artifact 保留 14 天，不进自动 release。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-macos-manual
+  cancel-in-progress: false
+
+jobs:
+  build-macos:
+    name: 桌面端 macOS（dmg，ad-hoc 签名）
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 拉取契约 crate（path 依赖）
+        uses: actions/checkout@v4
+        with:
+          repository: gqxx408/drafftink-contracts
+          path: .deps/drafftink-contracts
+          fetch-depth: 1
+
+      - name: 建立 path 依赖软链
+        shell: bash
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.."
+          if [ -d "$GITHUB_WORKSPACE/.deps/drafftink-contracts" ]; then
+            ln -sfn "$GITHUB_WORKSPACE/.deps/drafftink-contracts" "$GITHUB_WORKSPACE/../drafftink-contracts"
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: apps/desktop-vue/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: 安装前端依赖
+        shell: bash
+        run: npm ci --prefix apps/desktop-vue
+
+      - name: 前端生产构建（vue-tsc + vite）
+        shell: bash
+        run: npm run build --prefix apps/desktop-vue
+
+      - name: Tauri release 打包（dmg）
+        shell: bash
+        working-directory: apps/desktop-tauri
+        env:
+          # 手动构建没有 version job 的 build_time，用当前时刻（北京时间）。
+          BUILD_TIME: ${{ github.event.repository.updated_at }}
+          # ad-hoc 签名：避免 Apple Silicon 上从 GitHub 下载后被判为"已损坏"。
+          # 正式分发仍需 Apple Developer ID 签名 + 公证。
+          APPLE_SIGNING_IDENTITY: '-'
+        run: |
+          node ../desktop-vue/node_modules/@tauri-apps/cli/tauri.js build \
+            --config '{"build":{"beforeBuildCommand":null}}' \
+            --bundles dmg \
+            --ci
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos-dmg
+          path: target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
