@@ -143,7 +143,9 @@ function goAssignment(id: number) {
   router.push(`/assignments/${id}`)
 }
 function goBatch() {
-  router.push('/batch-entry')
+  // 录入入口就是成绩矩阵：列头菜单有「全部标记为已交」+ 四态批量标记，
+  // 键盘 1-4 设状态、↑/↓ 换学生——不需要单独的快速录入页。
+  router.push('/grades')
 }
 </script>
 
@@ -154,7 +156,7 @@ function goBatch() {
         <h1>交作业情况图谱</h1>
         <p class="sub">行=学生，列=作业。一眼看出谁频繁缺交、哪天全班交得差。</p>
       </div>
-      <button class="btn btn-primary" @click="goBatch">批量录入</button>
+      <button class="btn btn-primary" @click="goBatch">去成绩矩阵录入</button>
     </header>
 
     <div v-if="loading" class="empty-state">加载中…</div>

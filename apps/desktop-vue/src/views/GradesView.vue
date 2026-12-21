@@ -548,8 +548,9 @@ watch(
     </div>
 
     <p class="tip">
-      行=学生，列=每次作业。键盘：↑/↓ 换学生 · 空格循环状态 · 1-4 设状态 · 字符直填成绩 ·
-      Alt+↑/↓ 切字段 · Alt+M 连续录入（回家作业默认等第，其余默认成绩；↑/↓ 换学生不退出）·
+      行=学生，列=每次作业。<b>交作业录入</b>：列头 ▾ 一键「全班按时」再改异常，或选区右键批量标记；
+      键盘 1-4 依次设 按时/缺交/迟交/豁免，↑/↓ 换学生。成绩录入：字符直填 ·
+      Alt+↑/↓ 切字段 · Alt+M 连续录入（回家作业默认等第，其余默认成绩）·
       Enter/F2 编辑 · Ctrl+Z/Y 撤销重做 · Delete 清空 · Esc 取消。
     </p>
     <p v-if="editor.quickScore" class="tip quick-tip">
@@ -602,15 +603,16 @@ watch(
                 }"
                 @click.stop
               >
-                <!-- 最高频的一键操作置顶，文案用老师习惯的说法 -->
-                <div class="mi primary-mi" @click="markColumn(ci, 'status', '已交', '全部标记为已交')">
-                  全部标记为已交
+                <!-- 录入入口：一键全班按时，其余三态按需改。
+                     显示用老师语言（按时/缺交/迟交/豁免），落库值仍是
+                     已交/未交/补交/免做——PG 历史数据与学期报告口径不能动。 -->
+                <div class="mi primary-mi" @click="markColumn(ci, 'status', '已交', '全班按时')">
+                  全班按时（一键）
                 </div>
                 <div class="mi-sep" />
-                <div class="mi" @click="markColumn(ci, 'status', '已交', '全班标记·已交')">全班标记·已交</div>
-                <div class="mi" @click="markColumn(ci, 'status', '未交', '全班标记·未交')">全班标记·未交</div>
-                <div class="mi" @click="markColumn(ci, 'status', '补交', '全班标记·补交')">全班标记·补交</div>
-                <div class="mi" @click="markColumn(ci, 'status', '免做', '全班标记·免做')">全班标记·免做</div>
+                <div class="mi" @click="markColumn(ci, 'status', '未交', '全班缺交')">全班缺交</div>
+                <div class="mi" @click="markColumn(ci, 'status', '补交', '全班迟交')">全班迟交</div>
+                <div class="mi" @click="markColumn(ci, 'status', '免做', '全班豁免')">全班豁免</div>
                 <div class="mi" @click="markColumn(ci, 'correction', '已订正', '全班标记·已订正')">
                   全班标记·已订正
                 </div>

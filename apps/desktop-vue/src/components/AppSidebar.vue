@@ -47,7 +47,6 @@ const groups: { title: string; items: { to: string; label: string; icon: string;
       { to: '/dashboard', label: '概览', icon: 'grid' },
       { to: '/assignments', label: '作业列表', icon: 'check' },
       { to: '/submissions', label: '交作业图谱', icon: 'calendar' },
-      { to: '/batch-entry', label: '快速录入', icon: 'check' },
       { to: '/alerts', label: '预警中心', icon: 'alert', badge: true },
       { to: '/classes', label: '班级与学生', icon: 'users' },
     ],
