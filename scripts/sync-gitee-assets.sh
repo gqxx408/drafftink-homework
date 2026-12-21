@@ -87,16 +87,24 @@ except Exception: pass' 2>/dev/null)
 # 3) 从 GitHub release 下载产物（Range 分段并发，直连国内单线程常只有几十 KB/s）
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-DOWNLOADER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/github_asset_downloader.py"
-THREADS="${GITHUB_DL_THREADS:-8}"
-echo "→ 从 GitHub 下载 ${TAG} 的产物（${THREADS} 段并发）"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOWNLOADER="$SCRIPT_DIR/github_asset_downloader.py"
+UPLOADER="$SCRIPT_DIR/gitee_asset_uploader.py"
+# 文件间并发 × 单文件 Range 段数。默认 4×8（总连接上限 32）。
+# 实测 3×6 下完 70MB 约 5 分钟；瓶颈是 GitHub→国内带宽，加太多线程会触发限流。
+# 想调大：GITHUB_DL_THREADS=6 GITHUB_DL_CHUNKS=12 bash ...
+FILE_THREADS="${GITHUB_DL_THREADS:-4}"      # 文件间并发
+CHUNK_THREADS="${GITHUB_DL_CHUNKS:-8}"      # 单文件内 Range 段数
+UPLOAD_THREADS="${GITEE_UPLOAD_THREADS:-4}" # 上传到 Gitee 的并发路数
+echo "→ 从 GitHub 下载 ${TAG}（${FILE_THREADS} 文件并发 × ${CHUNK_THREADS} 段）"
+MULTI_DOWNLOADER="$SCRIPT_DIR/github_assets_downloader.py"
 gh release view "$TAG" --repo "${OWNER}/${REPO}" --json assets \
-  -q '.assets[] | [(.size|tostring), .name, .url] | @tsv' > "$WORK/manifest"
+  -q '.assets[] | [(.size|tostring), .name, .url] | @tsv' > "$WORK/manifest-all"
 
-failed=0
+# 过滤出真正需要下载的：跳过源码归档、>100MB、Gitee 已有同大小（幂等）
+: > "$WORK/manifest"
 while IFS=$'\t' read -r want name asset_url; do
   [ -n "$name" ] || continue
-  # 跳过 Gitee 会自动生成的源码归档，以及超大文件（>100MB 免费版上限）
   case "$name" in
     *.zip|*.tar.gz) continue ;;
   esac
@@ -104,34 +112,35 @@ while IFS=$'\t' read -r want name asset_url; do
     echo "  跳过 ${name}（$((want/1048576))MB 超过 Gitee 单文件 100MB 上限）"
     continue
   fi
-  f="$WORK/$name"
-  # 已有同名同大小 → 跳过上传（幂等）
   if [ "${EXISTING[$name]:-}" = "$want" ]; then
     echo "  已存在且大小一致，跳过：${name}"
     continue
   fi
-  echo "  ↓ 下载 ${name}（${THREADS} 段）"
-  # 并发下载器内部已对每段重试 3 次并校验总大小；这里不再整体重试整个文件。
-  if ! "$PY" "$DOWNLOADER" "$asset_url" "$want" "$f" "$THREADS"; then
-    echo "  ❌ 下载失败：${name}" >&2
-    failed=$((failed + 1))
-    continue
-  fi
+  printf '%s\t%s\t%s\n' "$want" "$name" "$asset_url" >> "$WORK/manifest"
+done < "$WORK/manifest-all"
 
-  echo "→ 上传附件到 Gitee: ${name} ($((want/1048576))MB)"
-  # 国内出口通常 1~10s/文件；不做整体重试（attach_files 不支持断点续传，
-  # 重传可能挂出两份）。失败了重跑本脚本即可——上面的幂等检查会跳过已传的。
-  code="$(curl -sS --max-time 1800 -o /dev/null -w '%{http_code}' -X POST \
-    -F "access_token=${GITEE_TOKEN}" \
-    -F "file=@${f}" \
-    "${API}/releases/${RELEASE_ID}/attach_files")" || code="000"
-  if [ "$code" = "201" ] || [ "$code" = "200" ]; then
-    echo "  ✅ 已上传：${name}"
+failed=0
+TO_UPLOAD=()
+if [ -s "$WORK/manifest" ]; then
+  # 多文件并发下载：stdout 只输出成功路径，进度走 stderr。
+  # 用临时文件而非进程替换——mapfile 拿不到子进程退出码，失败会被吞。
+  if "$PY" "$MULTI_DOWNLOADER" "$WORK/manifest" "$WORK" \
+       "$FILE_THREADS" "$CHUNK_THREADS" > "$WORK/downloaded.txt"; then
+    mapfile -t TO_UPLOAD < "$WORK/downloaded.txt"
   else
-    echo "  ❌ 上传失败（HTTP ${code}）：${name}。可能是配额满（免费版单库 1GB），去 Gitee 删旧版附件后重跑。" >&2
+    echo "  部分文件下载失败。重跑本脚本即可——幂等检查会跳过已成功的。" >&2
+    failed=$((failed + 1))
+    mapfile -t TO_UPLOAD < "$WORK/downloaded.txt" || true
+  fi
+fi
+
+if [ "${#TO_UPLOAD[@]}" -gt 0 ]; then
+  echo "→ 上传 ${#TO_UPLOAD[@]} 个附件到 Gitee（${UPLOAD_THREADS} 路并发）"
+  if ! "$PY" "$UPLOADER" "$API" "$RELEASE_ID" "$GITEE_TOKEN" "$UPLOAD_THREADS" "${TO_UPLOAD[@]}"; then
+    echo "  部分附件上传失败。重跑本脚本即可——幂等检查会跳过已成功上传的。" >&2
     failed=$((failed + 1))
   fi
-done < "$WORK/manifest"
+fi
 
 echo "完成：${TAG} 附件补挂结束，失败 ${failed} 个"
 [ "$failed" -eq 0 ]
