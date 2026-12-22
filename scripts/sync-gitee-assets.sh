@@ -51,14 +51,23 @@ else
 fi
 
 # 0) 先验证 token 有效（轻量 API，避免附件传半天才发现认证失败）。
-#    Gitee 对无效 token 返回 401 JSON；有效则返回用户信息。
-TOKEN_CHECK="$(curl -sS --max-time 20 "https://gitee.com/api/v5/user?access_token=${GITEE_TOKEN}")"
-if printf '%s' "$TOKEN_CHECK" | grep -q '"message"'; then
-  echo "❌ GITEE_TOKEN 无效：$(printf '%s' "$TOKEN_CHECK" | head -c 120)" >&2
-  echo "   去 Gitee 设置 → 私人令牌重新生成，并确认复制时没有多余空格/引号。" >&2
+#    ⚠️ 判断必须用 HTTP 状态码：无效 token → 401，有效 → 200。
+#    之前用 grep '"message"' 猜响应体，容易误判（有效响应用户字段也可能含 message）。
+TOKEN_CODE="$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' \
+  "https://gitee.com/api/v5/user?access_token=${GITEE_TOKEN}")"
+# 打印脱敏指纹（前4后4），方便确认脚本读到的就是刚生成的那个 token
+fp="${GITEE_TOKEN:0:4}…${GITEE_TOKEN: -4}"
+echo "→ 使用 GITEE_TOKEN 指纹：${fp}（长度 ${#GITEE_TOKEN}）"
+if [ "$TOKEN_CODE" != "200" ]; then
+  echo "❌ GITEE_TOKEN 无效（HTTP ${TOKEN_CODE}，指纹 ${fp}）" >&2
+  echo "   排查顺序：" >&2
+  echo "   1. 指纹/长度对不对你刚生成的令牌？不对=传参传错了旧值或带了空格" >&2
+  echo "   2. 新令牌是否勾选了 repos 权限？Gitee 令牌权限不含 repos 会被拒" >&2
+  echo "   3. 刚生成的令牌等 1-2 分钟再试（Gitee 偶有缓存延迟）" >&2
+  echo "   4. 确认复制时没带进引号/空格/换行" >&2
   exit 1
 fi
-echo "→ GITEE_TOKEN 校验通过"
+echo "→ GITEE_TOKEN 校验通过（HTTP 200）"
 
 # 1) 找 Gitee release（CI 已建好外壳）。
 #    ⚠️ 查询用**匿名** API：公开仓库不需要 token，且带无效 token 时 Gitee 会返回
