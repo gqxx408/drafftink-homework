@@ -1,0 +1,6 @@
+# sqlx::migrate! 在编译期把每个迁移 SQL 的 SHA384 编进二进制。
+# 若 Windows 检出为 CRLF、Linux 检出为 LF，同一份 SQL 会产生两个不同的 checksum：
+# 用一种换行符构建的旧版创建数据库后，再用另一种换行符构建的新版覆盖安装，
+# init_db 就会报 "migration ... was previously applied but has been modified" 并闪退。
+# 强制所有平台统一 LF，保证迁移 checksum 与构建平台无关。
+*.sql text eol=lf

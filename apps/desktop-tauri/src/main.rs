@@ -22,6 +22,7 @@ use sqlx::SqlitePool;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
 use tauri::State;
+use tauri_plugin_dialog::DialogExt;
 
 mod grades_ods;
 mod updater;
@@ -1908,7 +1909,37 @@ fn apply_hub_config(db_url: &str) {
     }
 }
 
+/// 把启动/运行期致命错误追加到 `data/startup-error.log`。
+/// release 版带 `windows_subsystem = "windows"`，没有控制台，不落盘就只能看到「闪退」。
+fn write_startup_error(msg: &str) {
+    let dir = std::path::Path::new("data");
+    let _ = std::fs::create_dir_all(dir);
+    let line = format!(
+        "[{}] {msg}\n",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+    );
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("startup-error.log"))
+    {
+        use std::io::Write;
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+/// 兜底捕获 panic：既写日志，也让原来的 panic hook 打印到 stderr（开发态可见）。
+fn install_startup_error_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        write_startup_error(&format!("启动/运行 panic：{info}"));
+        prev(info);
+    }));
+}
+
 fn main() {
+    install_startup_error_hook();
+
     // DB 路径：默认与 egui 桌面端共享 `./data/hw.db`，可用 `HW_DB_URL` 覆盖
     // （例如 `sqlite:///abs/path/to/hw.db`）以便只读网格直接看真实教师数据。
     let db_url =
@@ -1928,7 +1959,17 @@ fn main() {
             // 保证 State 在所有命令被调用前就绪，避免“还没连上库就进网格”。
             let pool = tauri::async_runtime::block_on(facade::init_db(&db_url)).unwrap_or_else(
                 |e| {
-                    eprintln!("❌ homework-core init_db 失败（{db_url}）：{e}");
+                    let detail = format!("数据库初始化失败（{db_url}）：{e}");
+                    eprintln!("❌ homework-core init_db 失败：{detail}");
+                    write_startup_error(&detail);
+                    // 无控制台的 release 版不能静默 exit(1)，弹原生错误框让老师看到原因
+                    app.dialog()
+                        .message(format!(
+                            "{detail}\n\n若刚覆盖安装旧版本，请确认 data/hw.db 未被其它程序占用；\n详情见安装目录下的 data/startup-error.log。"
+                        ))
+                        .title("drafftink 启动失败")
+                        .kind(tauri_plugin_dialog::MessageDialogKind::Error)
+                        .blocking_show();
                     std::process::exit(1);
                 },
             );
