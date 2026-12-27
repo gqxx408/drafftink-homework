@@ -95,11 +95,16 @@ jobs:
       - uses: actions/checkout@v4
 
       # 独立仓库后 contracts 是同级 path 依赖，CI 需显式拉取到 ../drafftink-contracts
-      - name: 拉取契约 crate（path 依赖）
+      - name: 拉取契约与身份客户端 crate（path 依赖）
         uses: actions/checkout@v4
         with:
           repository: gqxx408/drafftink-contracts
           path: .deps/drafftink-contracts
+          fetch-depth: 1
+      - uses: actions/checkout@v4
+        with:
+          repository: gqxx408/drafftink-id
+          path: .deps/drafftink-id
           fetch-depth: 1
 
       - name: 建立 path 依赖软链
@@ -176,11 +181,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 拉取契约 crate（path 依赖）
+      - name: 拉取契约与身份客户端 crate（path 依赖）
         uses: actions/checkout@v4
         with:
           repository: gqxx408/drafftink-contracts
           path: .deps/drafftink-contracts
+          fetch-depth: 1
+      - uses: actions/checkout@v4
+        with:
+          repository: gqxx408/drafftink-id
+          path: .deps/drafftink-id
           fetch-depth: 1
 
       - name: 建立 path 依赖软链
@@ -265,11 +275,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 拉取契约 crate（path 依赖）
+      - name: 拉取契约与身份客户端 crate（path 依赖）
         uses: actions/checkout@v4
         with:
           repository: gqxx408/drafftink-contracts
           path: .deps/drafftink-contracts
+          fetch-depth: 1
+      - uses: actions/checkout@v4
+        with:
+          repository: gqxx408/drafftink-id
+          path: .deps/drafftink-id
           fetch-depth: 1
 
       - name: 建立 path 依赖软链
