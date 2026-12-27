@@ -219,6 +219,14 @@ pub fn router_with_id_auth(
             "/api/itembank/import-by-ref",
             post(crate::itembank_import::import_by_ref),
         )
+        .route(
+            "/api/exchange/packages",
+            post(crate::homework_exchange::build_package),
+        )
+        .route(
+            "/api/exchange/results",
+            post(crate::homework_exchange::ingest_results),
+        )
         .layer(middleware::from_fn(require_teacher_or_admin))
         .layer(auth.clone());
 

@@ -12,6 +12,8 @@ pub mod handlers;
 pub mod integration;
 /// P2 主链第一段：按引用从 examgen 拉题入库
 pub mod itembank_import;
+/// P3 主链：作业交换包出包与结果按包回传
+pub mod homework_exchange;
 /// SQLite → PG 业务数据迁移（C/S 本地数据上服务端）
 pub mod migration;
 /// C/S 写路径：保存成绩 / 导入名单（服务端权威库）

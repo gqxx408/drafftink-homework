@@ -313,3 +313,9 @@ Secret 保存后无法查看，只能删除重建；修改密码后记得同步�
 - `item` 表新增 `examgen_item_id` / `examgen_commit` 引用字段（唯一索引按二者联合，存量库幂等补列）；同一引用重复导入不新增行、不覆盖本地 `use_count` / `p_value` / 错题统计。
 - homework 自有 `QType` 保留：examgen 的 `itemType` 仅映射到本地题型，不统一题型枚举。
 - 配置 `EXAMGEN_BASE_URL`（未设置返回 503）与 `HUB_ITEMBANK_DB_PATH`（默认 `itembank.sqlite3`）。导入完成后作业/组卷全部读本地库，离线可用。
+
+## P3 作业 → 阅卷 → 质量分闭环（homework 段）
+
+- `POST /api/exchange/packages`（Teacher/HeadTeacher/Admin）：从本地题库 `item` 表按 `itemIds` 取题（透传 P2 `examgen_item_id` 引用），按 `classId` 或入参名册组装契约 `HomeworkPackage`（含名册，替代人工 xlsx 导名册）。
+- 收包与阅卷由 quickmark `POST /api/exchange/packages` 完成；回传结果 `ExchangeResultPackage` 投递到 `POST /api/exchange/results`（按 `package_id` 幂等认领后复用 `process_event` 写入学生成绩与预警，重传返回 `duplicate`）。
+- 质量分回流：quickmark finalize 写 `grade.updated`（`record_id = package_id`）到本地 outbox，由 gateway relay 把逐题统计投递 examgen `POST /api/item-stats/ingest`。
