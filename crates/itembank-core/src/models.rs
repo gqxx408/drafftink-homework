@@ -157,10 +157,16 @@ CREATE TABLE IF NOT EXISTS item (
   last_used_at   INTEGER,
   quality        TEXT DEFAULT 'draft',
   simhash        INTEGER,
-  created_at     INTEGER
+  created_at     INTEGER,
+  -- P2 主链第一段：引用 examgen 题库的题目稳定 ID 与试卷 commit，不复制版本历史。
+  -- 题目内容按指定 commit 落到本地，离线可用；引用字段只管溯源，不统一题型。
+  examgen_item_id TEXT,
+  examgen_commit  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_item_quality ON item(subject, qtype, quality);
 CREATE INDEX IF NOT EXISTS idx_item_label ON item(label);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_item_examgen_ref
+  ON item(examgen_item_id, examgen_commit) WHERE examgen_item_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS knowledge (
   id INTEGER PRIMARY KEY,

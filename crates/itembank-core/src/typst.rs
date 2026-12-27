@@ -502,6 +502,8 @@ mod tests {
             last_used_at: None,
             quality: "ok".into(),
             simhash: 0,
+            examgen_item_id: None,
+            examgen_commit: None,
             knowledge: vec![],
             knowledge_paths: vec![],
         };

@@ -154,3 +154,8 @@ pub async fn require_admin(req: Request, next: Next) -> Response {
 pub async fn require_head_or_admin(req: Request, next: Next) -> Response {
     guard(req, next, &["HeadTeacher", "Admin"]).await
 }
+
+/// 守卫：Teacher / HeadTeacher / Admin 可访问（如教师组卷导入题库）。
+pub async fn require_teacher_or_admin(req: Request, next: Next) -> Response {
+    guard(req, next, &["Teacher", "HeadTeacher", "Admin"]).await
+}

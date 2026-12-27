@@ -343,6 +343,8 @@ mod tests {
             last_used_at: None,
             quality: "ok".into(),
             simhash: id,
+            examgen_item_id: None,
+            examgen_commit: None,
             knowledge: k.iter().map(|s| s.to_string()).collect(),
             knowledge_paths: vec![],
         }

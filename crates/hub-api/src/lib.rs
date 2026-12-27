@@ -10,6 +10,8 @@ pub mod auth_source;
 pub mod handlers;
 /// 跨产品契约事件入口（P1，按 event_id 幂等）
 pub mod integration;
+/// P2 主链第一段：按引用从 examgen 拉题入库
+pub mod itembank_import;
 /// SQLite → PG 业务数据迁移（C/S 本地数据上服务端）
 pub mod migration;
 /// C/S 写路径：保存成绩 / 导入名单（服务端权威库）

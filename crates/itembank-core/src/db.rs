@@ -38,6 +38,20 @@ pub async fn init_db(pool: &SqlitePool) -> IbResult<()> {
         .execute(pool)
         .await
         .map_err(|e| crate::IbError::Db(e.to_string()))?;
+    // 存量库升级：`CREATE TABLE IF NOT EXISTS` 不会补新列，按幂等 ALTER 补齐。
+    for ddl in [
+        "ALTER TABLE item ADD COLUMN examgen_item_id TEXT",
+        "ALTER TABLE item ADD COLUMN examgen_commit TEXT",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_item_examgen_ref \
+         ON item(examgen_item_id, examgen_commit) WHERE examgen_item_id IS NOT NULL",
+    ] {
+        if let Err(e) = sqlx::query(ddl).execute(pool).await {
+            // 新库已由 SCHEMA 建出列/索引；仅忽略重复列，其它错误照常上抛。
+            if !e.to_string().contains("duplicate column name") {
+                return Err(crate::IbError::Db(e.to_string()));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -71,6 +85,10 @@ pub struct DbItem {
     pub last_used_at: Option<i64>,
     pub quality: String,
     pub simhash: i64,
+    /// examgen 题目稳定 ID（P2 引用，本地题为 None）。
+    pub examgen_item_id: Option<String>,
+    /// 该引用对应的 examgen 试卷 commit（P2 引用）。
+    pub examgen_commit: Option<String>,
     pub knowledge: Vec<String>,
     /// 挂靠知识点的全路径（`代数/函数/二次函数`；含每一级）。
     pub knowledge_paths: Vec<String>,
@@ -134,6 +152,83 @@ pub async fn add_item(pool: &SqlitePool, draft: &ItemDraft) -> IbResult<(i64, Ve
         }
     }
     Ok((id, dups))
+}
+
+/// 按 examgen 引用幂等导入一道题（P2 主链第一段）。
+///
+/// 同一 `(examgen_item_id, examgen_commit)` 重复导入只更新引用的题目内容，
+/// 绝不覆盖 homework 本地的教学数据（use_count / p_value / disc_ctt / last_used_at）。
+/// 返回本地 item.id。
+pub async fn upsert_imported_item(
+    pool: &SqlitePool,
+    draft: &ItemDraft,
+    examgen_item_id: &str,
+    examgen_commit: &str,
+) -> IbResult<i64> {
+    let simhash = simhash::simhash64(&draft.stem);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let options_json = if draft.options.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&draft.options).map_err(|e| crate::IbError::Db(e.to_string()))?)
+    };
+    let id: i64 = sqlx::query(
+        "INSERT INTO item (label, subject, qtype, stem, options_json, answer, solution,
+           diff_manual, time_sec, score, use_count, quality, simhash, created_at,
+           examgen_item_id, examgen_commit)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+         ON CONFLICT(examgen_item_id, examgen_commit) WHERE examgen_item_id IS NOT NULL
+         DO UPDATE SET
+           label = excluded.label,
+           subject = excluded.subject,
+           qtype = excluded.qtype,
+           stem = excluded.stem,
+           options_json = excluded.options_json,
+           answer = excluded.answer,
+           solution = excluded.solution,
+           diff_manual = excluded.diff_manual,
+           time_sec = excluded.time_sec,
+           score = excluded.score,
+           quality = excluded.quality,
+           simhash = excluded.simhash
+         RETURNING id",
+    )
+    .bind(&draft.label)
+    .bind(&draft.subject)
+    .bind(draft.qtype.as_str())
+    .bind(&draft.stem)
+    .bind(&options_json)
+    .bind(&draft.answer)
+    .bind(&draft.solution)
+    .bind(draft.diff_manual)
+    .bind(draft.time_sec)
+    .bind(draft.score)
+    .bind(Quality::Ok.as_str())
+    .bind(simhash)
+    .bind(now)
+    .bind(examgen_item_id)
+    .bind(examgen_commit)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| crate::IbError::Db(e.to_string()))?
+    .get("id");
+
+    for kp in &draft.knowledge {
+        for leaf in ensure_knowledge_path(pool, &draft.subject, kp).await? {
+            sqlx::query(
+                "INSERT OR IGNORE INTO item_knowledge (item_id, knowledge_id, weight) VALUES (?, ?, 1)",
+            )
+            .bind(id)
+            .bind(leaf)
+            .execute(pool)
+            .await
+            .map_err(|e| crate::IbError::Db(e.to_string()))?;
+        }
+    }
+    Ok(id)
 }
 
 /// 知识点筛选（路径或裸名；recursive = 含子树）。
@@ -584,6 +679,8 @@ async fn row_to_item(pool: &SqlitePool, r: sqlx::sqlite::SqliteRow) -> IbResult<
         last_used_at: r.get("last_used_at"),
         quality: r.get("quality"),
         simhash: r.get("simhash"),
+        examgen_item_id: r.try_get("examgen_item_id").unwrap_or(None),
+        examgen_commit: r.try_get("examgen_commit").unwrap_or(None),
         knowledge,
         knowledge_paths,
     })
@@ -843,5 +940,47 @@ mod tests {
 
         let none = search_items(&pool, "三角函数").await.unwrap();
         assert!(none.is_empty());
+    }
+
+    #[tokio::test]
+    async fn imported_item_is_idempotent_and_preserves_local_stats() {
+        let pool = open_db_memory().await.unwrap();
+        let mut d = draft("T1", "已知集合 A = {1,2,3}，则 |A| = ？");
+        d.answer = "A".into();
+        let id = upsert_imported_item(&pool, &d, "item-stable-1", "commit-v1")
+            .await
+            .unwrap();
+        // 模拟本地教学使用：更新 use_count / p_value。
+        sqlx::query("UPDATE item SET use_count = 7, p_value = 0.75 WHERE id = ?")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // 同一引用重导：只更新题目内容，不新增行、不覆盖本地统计。
+        d.answer = "B".into();
+        let id2 = upsert_imported_item(&pool, &d, "item-stable-1", "commit-v1")
+            .await
+            .unwrap();
+        assert_eq!(id, id2);
+        let items = get_items(&pool, &[id]).await.unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].answer, "B");
+        assert_eq!(items[0].use_count, 7);
+        assert_eq!(items[0].examgen_item_id.as_deref(), Some("item-stable-1"));
+        assert_eq!(items[0].examgen_commit.as_deref(), Some("commit-v1"));
+
+        // 不同 commit 视为新版本，可并存（同 stable_id 不同 commit）。
+        let id3 = upsert_imported_item(&pool, &d, "item-stable-1", "commit-v2")
+            .await
+            .unwrap();
+        assert_ne!(id, id3);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM item")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            2
+        );
     }
 }

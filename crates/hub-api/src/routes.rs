@@ -10,7 +10,9 @@ use hub_core::event_bus::EventBus;
 use hub_core::store::SharedStore;
 
 use crate::handlers;
-use crate::middleware::{auth_middleware, require_admin, require_head_or_admin};
+use crate::middleware::{
+    auth_middleware, require_admin, require_head_or_admin, require_teacher_or_admin,
+};
 use crate::rate_limit::LoginLimiter;
 
 /// 业务权威库连接：PostgreSQL（生产）/ SQLite（本地验证与测试）。
@@ -47,6 +49,7 @@ pub struct AppState {
 /// - `/api/classes/:id/grade-snapshot`：需登录 + 业务库归属校验（C/S 权威读路径）
 /// - `/api/warnings/*`：需 HeadTeacher 或 Admin
 /// - `/api/rules/*`、`/api/integration/events`：需 Admin
+/// - `/api/itembank/import-by-ref`：需 Teacher / HeadTeacher / Admin
 pub fn router(store: SharedStore, bus: EventBus) -> Router {
     router_with_business(store, bus, None)
 }
@@ -211,6 +214,14 @@ pub fn router_with_id_auth(
         .layer(middleware::from_fn(require_admin))
         .layer(auth.clone());
 
+    let itembank = Router::new()
+        .route(
+            "/api/itembank/import-by-ref",
+            post(crate::itembank_import::import_by_ref),
+        )
+        .layer(middleware::from_fn(require_teacher_or_admin))
+        .layer(auth.clone());
+
     Router::new()
         .merge(public)
         .merge(students)
@@ -218,6 +229,7 @@ pub fn router_with_id_auth(
         .merge(warnings)
         .merge(rules)
         .merge(integration)
+        .merge(itembank)
         .layer(DefaultBodyLimit::max(5 * 1024 * 1024))
         .with_state(state)
 }

@@ -305,3 +305,11 @@ Secret 保存后无法查看，只能删除重建；修改密码后记得同步�
 - 按 `event_id` 在 `processed_events` 表幂等认领，重复投递返回 `{"status":"duplicate"}` 且不重复计分/触发预警；
 - 首次投递复用 `process_event` 写入成绩档案并运行预警引擎；处理失败释放认领，允许重放；
 - 事件正文只带引用，分数由网关按 `record_id` 从 admin 同步，不写回 outbox。
+
+## P2 主链第一段：examgen → homework（题库进作业）
+
+不搞双轨大迁移、不做运行时远程调用：`POST /api/itembank/import-by-ref`（Teacher / HeadTeacher / Admin）接收 `{ paperId, commit, sid, capability }`，凭 examgen 签发的 `sharing` 能力卡券调 `GET /api/papers/by-ref`，把指定 commit 版本的题目内容落到 homework 本地 `item` 表。
+
+- `item` 表新增 `examgen_item_id` / `examgen_commit` 引用字段（唯一索引按二者联合，存量库幂等补列）；同一引用重复导入不新增行、不覆盖本地 `use_count` / `p_value` / 错题统计。
+- homework 自有 `QType` 保留：examgen 的 `itemType` 仅映射到本地题型，不统一题型枚举。
+- 配置 `EXAMGEN_BASE_URL`（未设置返回 503）与 `HUB_ITEMBANK_DB_PATH`（默认 `itembank.sqlite3`）。导入完成后作业/组卷全部读本地库，离线可用。
