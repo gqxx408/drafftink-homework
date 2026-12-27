@@ -4,15 +4,15 @@
 //! 迁移 refactor 的产物，日志系统（`init_logging`/`spawn_log_maintenance`）与本文件核心功能保持不变。
 
 use hub_api::routes;
-use std::net::{TcpListener as StdTcpListener, SocketAddr};
+use std::net::{SocketAddr, TcpListener as StdTcpListener};
 use std::sync::Arc;
 
 use hub_core::auth::hash_password;
 use hub_core::event_bus::EventBus;
 use hub_core::logging::{init_logging, shutdown_logging, spawn_log_maintenance};
 use hub_core::models::{Role, User};
-use hub_core::store::{SharedStore, SqliteStore};
 use hub_core::new_id;
+use hub_core::store::{SharedStore, SqliteStore};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use tokio::net::TcpListener as TokioTcpListener;
 
@@ -111,9 +111,9 @@ async fn main() -> anyhow::Result<()> {
             Ok(p) if !p.trim().is_empty() => {
                 let url = format!("sqlite://{}", p.trim().trim_start_matches("sqlite://"));
                 Some(hub_api::routes::BusinessDb::Sqlite(
-                    homework_core::db::init_db_at(&url).await.map_err(|e| {
-                        anyhow::anyhow!("业务库初始化失败：{}", e)
-                    })?,
+                    homework_core::db::init_db_at(&url)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("业务库初始化失败：{}", e))?,
                 ))
             }
             _ => {
@@ -132,7 +132,35 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    let app = routes::router_with_business(store, bus, business);
+    // P0 身份收敛：ID_BASE_URL 配置即接入 id 验签通道（JWKS RS256，audience=homework）。
+    // 未配置 → None，保持纯 HS256 旧行为。预热失败仅告警：首请求会自动刷新重试，
+    // 且 HS256 回退通道仍可用（迁移期双通道）。
+    let id_auth = match std::env::var("ID_BASE_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        Some(base) => {
+            let issuer = std::env::var("ID_ISSUER").unwrap_or_else(|_| "drafftink-id".to_string());
+            let audience = std::env::var("HUB_AUDIENCE").unwrap_or_else(|_| "homework".to_string());
+            let verifier = drafftink_id_client::JwksVerifier::new(
+                format!("{}/.well-known/jwks.json", base.trim_end_matches('/')),
+                issuer,
+                audience,
+            );
+            match verifier.refresh().await {
+                Ok(()) => tracing::info!("id 验签通道就绪（JWKS 预热成功）"),
+                Err(e) => tracing::warn!("id 验签通道预热失败，首请求将重试：{e}"),
+            }
+            Some(Arc::new(verifier))
+        }
+        None => {
+            tracing::warn!("ID_BASE_URL 未设置：纯 HS256 模式（未接入统一身份）");
+            None
+        }
+    };
+
+    let app = routes::router_with_id_auth(store, bus, business, id_auth);
 
     // 监听地址（环境变量 HUB_ADDR，默认 127.0.0.1:8080）。
     // 用标准库 TcpListener 绑定并开启 SO_REUSEADDR 语义：
@@ -147,8 +175,11 @@ async fn main() -> anyhow::Result<()> {
     let listener = TokioTcpListener::from_std(std_listener)?;
 
     tracing::info!("school-hub API listening on {}", addr);
-    let res = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-        .await;
+    let res = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await;
 
     // 优雅关闭：显式 flush 所有 non_blocking 日志 writer，避免 Windows 进程退出丢缓冲日志。
     shutdown_logging();

@@ -149,6 +149,14 @@ pub fn read_all_log_text() -> String {
 /// 建一个**独立**的临时文件 SQLite 数据库并跑迁移；组装 Router 与事件总线消费者。
 /// 不做任何 TCP 监听，请求一律走 `tower::ServiceExt::oneshot`。
 pub async fn test_app() -> TestApp {
+    test_app_with_id_auth(None).await
+}
+
+/// 同 `test_app`，但可注入 id JWKS 验签通道（P0 身份收敛双通道测试）。
+/// `Some` = 鉴权中间件优先 id RS256，失败回退 HS256。
+pub async fn test_app_with_id_auth(
+    id_auth: Option<Arc<drafftink_id_client::JwksVerifier>>,
+) -> TestApp {
     ensure_logging();
 
     let dir = tempfile::tempdir().expect("tempdir for db");
@@ -171,7 +179,7 @@ pub async fn test_app() -> TestApp {
         EventBus::run(rx, consumer_store).await;
     });
 
-    let app = hub_api::routes::router(store.clone(), bus.clone())
+    let app = hub_api::routes::router_with_id_auth(store.clone(), bus.clone(), None, id_auth)
         .layer(axum::middleware::from_fn(inject_connect_info));
 
     TestApp {
@@ -304,7 +312,9 @@ pub async fn body_json(resp: Response) -> (axum::http::StatusCode, Value) {
 }
 
 /// 提取响应体为强类型，并返回状态码。空响应体按 `T: Default` 处理。
-pub async fn body_typed<T: DeserializeOwned + Default>(resp: Response) -> (axum::http::StatusCode, T) {
+pub async fn body_typed<T: DeserializeOwned + Default>(
+    resp: Response,
+) -> (axum::http::StatusCode, T) {
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024 * 1024)
         .await
@@ -321,7 +331,8 @@ pub async fn body_typed<T: DeserializeOwned + Default>(resp: Response) -> (axum:
 
 /// 某生已入库的成绩条数（用于确认事件已被消费者处理完毕）。
 pub async fn score_count(store: &SharedStore, sid: &str, subject: &str) -> usize {
-    let subj = hub_core::models::Subject::from_str(subject).unwrap_or(hub_core::models::Subject::Other);
+    let subj =
+        hub_core::models::Subject::from_str(subject).unwrap_or(hub_core::models::Subject::Other);
     match store.get_profile(sid).await {
         Ok(Some(p)) => p.scores.get(&subj).map(|h| h.records.len()).unwrap_or(0),
         _ => 0,

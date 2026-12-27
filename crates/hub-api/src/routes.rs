@@ -1,9 +1,9 @@
 //! 路由定义：把 HTTP 路径映射到 handler，并按需挂载鉴权中间件与角色守卫。
 
+use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::routing::{get, post, put};
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
 use std::sync::Arc;
 
 use hub_core::event_bus::EventBus;
@@ -33,6 +33,10 @@ pub struct AppState {
     /// 业务权威库：班级/学生/作业/提交。C/S 迁移后服务端持有。
     /// `None` = 未配置业务库，grade-snapshot 端点返回 503（不静默降级成本地空数据）。
     pub business: Option<BusinessDb>,
+    /// P0 身份收敛：drafftink-id 的 JWKS 验签通道。
+    /// `Some` 时鉴权中间件优先走 id RS256，失败回退 HS256（迁移期双通道）；
+    /// `None` = 未接 id，保持纯 HS256 旧行为。
+    pub id_auth: Option<Arc<drafftink_id_client::JwksVerifier>>,
 }
 
 /// 构建应用的根路由。
@@ -48,16 +52,30 @@ pub fn router(store: SharedStore, bus: EventBus) -> Router {
 }
 
 /// 带业务权威库的 router 构造。既有 `router()` 保留为不配业务库的版本（测试/兼容）。
+/// 不接 id 验签通道（纯 HS256），测试与旧部署路径使用。
 pub fn router_with_business(
     store: SharedStore,
     bus: EventBus,
     business: Option<BusinessDb>,
+) -> Router {
+    router_with_id_auth(store, bus, business, None)
+}
+
+/// 带 id 验签通道的 router 构造（P0 身份收敛）。
+/// `id_auth` 为 `Some` 时鉴权中间件优先用共享 JWKS 客户端验 id token，
+/// 验签失败回退 HS256（迁移期双通道，见 `middleware::auth_middleware`）。
+pub fn router_with_id_auth(
+    store: SharedStore,
+    bus: EventBus,
+    business: Option<BusinessDb>,
+    id_auth: Option<Arc<drafftink_id_client::JwksVerifier>>,
 ) -> Router {
     let state = AppState {
         store,
         bus,
         login_limiter: Arc::new(LoginLimiter::new()),
         business,
+        id_auth,
     };
     // 鉴权中间件需要 Store 做「被删用户吊销」检查：用 with_state 绑定与最终一致的 AppState。
     let auth = middleware::from_fn_with_state(state.clone(), auth_middleware);
@@ -89,7 +107,10 @@ pub fn router_with_business(
     // 只挂 auth，不挂角色守卫——归属由 GradeStore 按 teacher_id 逐班校验（§6）。
     let classes = Router::new()
         // 阶段 B：班级/学生/作业/提交 CRUD + 预警确认，桌面端 CP 模式数据源。
-        .route("/api/classes", get(crate::class_handlers::list_classes).post(crate::class_handlers::create_class))
+        .route(
+            "/api/classes",
+            get(crate::class_handlers::list_classes).post(crate::class_handlers::create_class),
+        )
         .route(
             "/api/classes/:class_id",
             axum::routing::delete(crate::class_handlers::delete_class),
@@ -100,11 +121,13 @@ pub fn router_with_business(
         )
         .route(
             "/api/classes/:class_id/assignments",
-            get(crate::class_handlers::list_assignments).post(crate::class_handlers::create_assignment),
+            get(crate::class_handlers::list_assignments)
+                .post(crate::class_handlers::create_assignment),
         )
         .route(
             "/api/classes/:class_id/submissions",
-            get(crate::class_handlers::get_submissions).post(crate::write_handlers::save_submissions),
+            get(crate::class_handlers::get_submissions)
+                .post(crate::write_handlers::save_submissions),
         )
         .route(
             "/api/warning-ack",
@@ -125,9 +148,8 @@ pub fn router_with_business(
         )
         .route(
             "/api/classes/:class_id/comments/:student_id",
-            get(crate::kp_comment_handlers::get_teacher_comment).post(
-                crate::kp_comment_handlers::save_teacher_comment,
-            ),
+            get(crate::kp_comment_handlers::get_teacher_comment)
+                .post(crate::kp_comment_handlers::save_teacher_comment),
         )
         // 阶段 C2：错题库/复习/热力图（班级粒度）
         .route(
@@ -170,7 +192,10 @@ pub fn router_with_business(
         .layer(auth.clone());
 
     let rules = Router::new()
-        .route("/api/rules", get(handlers::list_rules).post(handlers::create_rule))
+        .route(
+            "/api/rules",
+            get(handlers::list_rules).post(handlers::create_rule),
+        )
         .route(
             "/api/rules/:id",
             put(handlers::update_rule).delete(handlers::delete_rule),
