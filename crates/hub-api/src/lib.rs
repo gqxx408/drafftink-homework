@@ -8,6 +8,8 @@
 /// 认证源：PG 业务库（C/S 统一账号）或中枢库（单机兼容）
 pub mod auth_source;
 pub mod handlers;
+/// 跨产品契约事件入口（P1，按 event_id 幂等）
+pub mod integration;
 /// SQLite → PG 业务数据迁移（C/S 本地数据上服务端）
 pub mod migration;
 /// C/S 写路径：保存成绩 / 导入名单（服务端权威库）

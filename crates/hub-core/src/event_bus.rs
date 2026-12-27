@@ -73,7 +73,9 @@ impl EventBus {
             let event = be.event;
             let store = store.clone(); // Arc 不实现 Copy：每条事件克隆一份供闭包独占
             let fut = async move {
-                process_event(store.as_ref(), event).await;
+                if let Err(e) = process_event(store.as_ref(), event).await {
+                    tracing::warn!("event_bus_consumer failed: {e}");
+                }
             };
             CURRENT_TRACE.scope(trace, fut.instrument(span)).await;
         }
@@ -81,7 +83,10 @@ impl EventBus {
 }
 
 /// 事件处理主分发：同一事件类型 → 持久化 + 审计 + 预警模型。
-async fn process_event(store: &dyn Store, event: DomainEvent) {
+///
+/// 供事件总线与外部事件入口（P1）共用；返回 `Err` 表示关键持久化失败，
+/// 调用方可据此释放 event_id 认领并允许投递方重放。
+pub async fn process_event(store: &dyn Store, event: DomainEvent) -> crate::error::Result<()> {
     match event {
         DomainEvent::AssignmentGraded {
             student_id,
@@ -102,7 +107,7 @@ async fn process_event(store: &dyn Store, event: DomainEvent) {
                 work_type.as_deref(),
                 graded_at,
             )
-            .await;
+            .await?;
             audit(store, &student_id).await;
             // 年级感知模型预警：成绩变化会同时影响 z-score 与斜率。
             check_warning(store, &student_id, subject).await;
@@ -129,6 +134,7 @@ async fn process_event(store: &dyn Store, event: DomainEvent) {
             tracing::debug!("可视化截图：student={} image={} note={}", student_id.0, image_url, note);
         }
     }
+    Ok(())
 }
 
 /// 取当前 task-local 的 trace_id；未设置则新建（兜底，保证溯源链不断）。
@@ -152,14 +158,11 @@ async fn record_score(
     max_score: f32,
     work_type: Option<&str>,
     graded_at: Option<chrono::DateTime<Utc>>,
-) {
-    if let Err(e) = do_record_score(
+) -> crate::error::Result<()> {
+    do_record_score(
         store, student_id, assignment_id, subject, score, max_score, work_type, graded_at,
     )
     .await
-    {
-        tracing::warn!("record_score failed for {student_id:?}: {e}");
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

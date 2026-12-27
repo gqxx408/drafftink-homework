@@ -46,7 +46,7 @@ pub struct AppState {
 /// - `/api/students/*`、`/api/events`：需登录
 /// - `/api/classes/:id/grade-snapshot`：需登录 + 业务库归属校验（C/S 权威读路径）
 /// - `/api/warnings/*`：需 HeadTeacher 或 Admin
-/// - `/api/rules/*`：需 Admin
+/// - `/api/rules/*`、`/api/integration/events`：需 Admin
 pub fn router(store: SharedStore, bus: EventBus) -> Router {
     router_with_business(store, bus, None)
 }
@@ -203,12 +203,21 @@ pub fn router_with_id_auth(
         .layer(middleware::from_fn(require_admin))
         .layer(auth.clone());
 
+    let integration = Router::new()
+        .route(
+            "/api/integration/events",
+            post(crate::integration::ingest_external_event),
+        )
+        .layer(middleware::from_fn(require_admin))
+        .layer(auth.clone());
+
     Router::new()
         .merge(public)
         .merge(students)
         .merge(classes)
         .merge(warnings)
         .merge(rules)
+        .merge(integration)
         .layer(DefaultBodyLimit::max(5 * 1024 * 1024))
         .with_state(state)
 }

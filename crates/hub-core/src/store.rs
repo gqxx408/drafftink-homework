@@ -64,6 +64,13 @@ pub trait Store: Send + Sync {
     async fn all_signed_event_ids(&self) -> Result<Vec<String>>;
     /// 取最近 `limit` 条同步事件（按时间戳倒序），用于周期性重传补齐。
     async fn get_recent_signed_events(&self, limit: usize) -> Result<Vec<SignedEventRecord>>;
+
+    // ---- 跨产品契约事件（P1 事件闭环） ----
+    /// 幂等认领外部事件；返回 `true` 表示首次认领，`false` 表示 `event_id` 已处理。
+    /// 调用方在认领成功后应用业务效果，失败时用 `release_event` 释放以便重放。
+    async fn claim_event(&self, event_id: &str, topic: &str, payload_hash: &str) -> Result<bool>;
+    /// 处理失败时释放认领，允许投递方重试。
+    async fn release_event(&self, event_id: &str) -> Result<()>;
 }
 
 /// 返回今天的日期字符串（YYYY-MM-DD）。

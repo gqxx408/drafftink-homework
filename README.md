@@ -298,3 +298,10 @@ Secret 保存后无法查看，只能删除重建；修改密码后记得同步�
 - Windows MSI 依赖 WiX Toolset v3（Tauri CLI 通常会自行下载）；若 MSI 步骤报找不到 `candle.exe` / `light.exe`，在 runner 上预装 WiX v3，或把 matrix 的 `bundles` 暂改为只用 `nsis`。
 - `crates/homework-storage-sqlite` 与 `bindings/android-uniffi` 被排除在根 workspace 之外，验证需单独进目录执行。
 - `bindings/harmony-napi` 需要 OHOS NDK 与网络拉 `napi-ohos`，当前不在 CI 范围。
+
+## P1 跨产品事件入口
+
+`POST /api/integration/events`（需 Admin 角色）接收网关投递的契约 `EventEnvelope` + `gradeDetail`，当前支持 `grade.published`：
+- 按 `event_id` 在 `processed_events` 表幂等认领，重复投递返回 `{"status":"duplicate"}` 且不重复计分/触发预警；
+- 首次投递复用 `process_event` 写入成绩档案并运行预警引擎；处理失败释放认领，允许重放；
+- 事件正文只带引用，分数由网关按 `record_id` 从 admin 同步，不写回 outbox。

@@ -12,8 +12,8 @@ use std::str::FromStr;
 
 use crate::error::{HubError, Result};
 use crate::models::{
-    AlertStatus, Role, Severity, SignedEventRecord, StudentId, StudentProfile, Subject, TeacherNote,
-    User, UserId, Visibility, Warning, WhiteboardRecord,
+    AlertStatus, Role, Severity, SignedEventRecord, StudentId, StudentProfile, Subject,
+    TeacherNote, User, UserId, Visibility, Warning, WhiteboardRecord,
 };
 use crate::rules::WarningRule;
 use crate::store::Store;
@@ -119,7 +119,8 @@ impl Store for SqliteStore {
 
         let mut notes = Vec::new();
         for row in rows {
-            let subject = Subject::from_str(&row.get::<String, _>("subject")).unwrap_or(Subject::Other);
+            let subject =
+                Subject::from_str(&row.get::<String, _>("subject")).unwrap_or(Subject::Other);
             let visibility =
                 Visibility::from_str(&row.get::<String, _>("visibility")).unwrap_or_default();
             let note = TeacherNote {
@@ -224,8 +225,7 @@ impl Store for SqliteStore {
                 name: row.get("name"),
                 conditions,
                 time_window_hours: row.get("time_window_hours"),
-                severity: Severity::from_str(&row.get::<String, _>("severity"))
-                    .unwrap_or_default(),
+                severity: Severity::from_str(&row.get::<String, _>("severity")).unwrap_or_default(),
                 enabled,
             });
         }
@@ -468,7 +468,9 @@ impl Store for SqliteStore {
     }
 
     async fn all_signed_event_ids(&self) -> Result<Vec<String>> {
-        let rows = sqlx::query("SELECT event_id FROM signed_events").fetch_all(&self.pool).await?;
+        let rows = sqlx::query("SELECT event_id FROM signed_events")
+            .fetch_all(&self.pool)
+            .await?;
         Ok(rows.iter().map(|r| r.get("event_id")).collect())
     }
 
@@ -493,6 +495,28 @@ impl Store for SqliteStore {
         }
         Ok(recs)
     }
+
+    async fn claim_event(&self, event_id: &str, topic: &str, payload_hash: &str) -> Result<bool> {
+        let changed = sqlx::query(
+            "INSERT OR IGNORE INTO processed_events (event_id, topic, payload_hash, processed_at)
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(event_id)
+        .bind(topic)
+        .bind(payload_hash)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(changed.rows_affected() > 0)
+    }
+
+    async fn release_event(&self, event_id: &str) -> Result<()> {
+        sqlx::query("DELETE FROM processed_events WHERE event_id = ?")
+            .bind(event_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 }
 
 /// 从查询行构造 Warning。
@@ -506,9 +530,7 @@ fn warning_from_row(row: &sqlx::sqlite::SqliteRow) -> Warning {
         severity: Severity::from_str(&row.get::<String, _>("severity")).unwrap_or_default(),
         status: AlertStatus::from_str(&row.get::<String, _>("status")).unwrap_or_default(),
         created_at: row.get("created_at"),
-        acknowledged_by: row
-            .get::<Option<String>, _>("acknowledged_by")
-            .map(UserId),
+        acknowledged_by: row.get::<Option<String>, _>("acknowledged_by").map(UserId),
     }
 }
 
@@ -517,8 +539,9 @@ fn warning_from_row(row: &sqlx::sqlite::SqliteRow) -> Warning {
 fn note_visible(note: &TeacherNote, viewer: &UserId, role: &Role) -> bool {
     match role {
         Role::Admin => true,
-        Role::HeadTeacher => !matches!(note.visibility, Visibility::Private)
-            || note.author == *viewer,
+        Role::HeadTeacher => {
+            !matches!(note.visibility, Visibility::Private) || note.author == *viewer
+        }
         Role::Teacher => match note.visibility {
             Visibility::Private => note.author == *viewer,
             Visibility::SubjectGroup | Visibility::GradeGroup => true,
