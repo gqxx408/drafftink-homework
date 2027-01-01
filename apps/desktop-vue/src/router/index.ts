@@ -9,6 +9,7 @@ import ClassesView from '@/views/ClassesView.vue'
 import GradesView from '@/views/GradesView.vue'
 import MistakeView from '@/views/MistakeView.vue'
 import KpManageView from '@/views/KpManageView.vue'
+import IntegrationView from '@/views/IntegrationView.vue'
 import HeatmapView from '@/views/HeatmapView.vue'
 import SubmissionHeatmapView from '@/views/SubmissionHeatmapView.vue'
 import LoginView from '@/views/LoginView.vue'
@@ -35,6 +36,7 @@ const router = createRouter({
     { path: '/heatmap', name: 'heatmap', component: HeatmapView },
     { path: '/submissions', name: 'submissions', component: SubmissionHeatmapView },
     { path: '/kp-manage', name: 'kp-manage', component: KpManageView },
+    { path: '/integration', name: 'integration', component: IntegrationView },
     // 旧「预警」路由改为跳转新的预警工作台（保留外链兼容）。
     { path: '/warnings', redirect: '/alerts' },
   ],

@@ -38,6 +38,7 @@ const ICONS: Record<string, string> = {
     '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
   trend:
     '<polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/>',
+  link: '<path d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71"/>',
 }
 
 const groups: { title: string; items: { to: string; label: string; icon: string; badge?: boolean }[] }[] = [
@@ -59,6 +60,7 @@ const groups: { title: string; items: { to: string; label: string; icon: string;
       { to: '/mistakes', label: '错题分析', icon: 'pie' },
       { to: '/heatmap', label: '热力图', icon: 'calendar' },
       { to: '/kp-manage', label: '知识点', icon: 'target' },
+      { to: '/integration', label: '产品互联', icon: 'link' },
     ],
   },
 ]

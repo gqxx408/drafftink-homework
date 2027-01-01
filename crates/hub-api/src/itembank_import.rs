@@ -144,6 +144,17 @@ fn bad_request(msg: &str) -> (StatusCode, Json<Value>) {
     (StatusCode::BAD_REQUEST, Json(json!({ "error": msg })))
 }
 
+/// GET /api/itembank/items —— 列出本地题库（含 P2 examgen 引用字段），供出包 UI 选题。
+pub async fn list_local_items() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pool = local_itembank_pool().await?;
+    let items = itembank_core::db::list_items(pool, None, None)
+        .await
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "itembank read failed"}))))?;
+    serde_json::to_value(items)
+        .map(Json)
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "serialize failed"}))))
+}
+
 /// POST /api/itembank/import-by-ref —— 按引用把 examgen 指定 commit 的题目拉入本地题库。
 pub async fn import_by_ref(
     State(_state): State<AppState>,

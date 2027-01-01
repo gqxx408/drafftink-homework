@@ -378,3 +378,39 @@ export async function setHubApiUrl(url: string): Promise<void> {
   if (!isTauri) throw new Error('浏览器预览模式不支持保存服务器配置')
   return invoke('set_hub_api_url', { url })
 }
+
+// ── P2/P3 跨产品集成（需 C/S 模式）────────────────────────────
+
+export function itembankListItems(): Promise<unknown[]> {
+  if (!isTauri) throw new Error('题库导入需要桌面端 C/S 模式')
+  return invoke('itembank_list_items')
+}
+
+export function importExamgenRef(req: {
+  paperId: string
+  commit: string
+  sid: string
+  capability: string
+}): Promise<unknown> {
+  if (!isTauri) throw new Error('题库导入需要桌面端 C/S 模式')
+  return invoke('import_examgen_ref', req)
+}
+
+export function exchangeBuildPackage(req: Record<string, unknown>): Promise<unknown> {
+  if (!isTauri) throw new Error('交换包出包需要桌面端 C/S 模式')
+  return invoke('exchange_build_package', { req })
+}
+
+export function exchangeIngestResults(result: unknown): Promise<unknown> {
+  if (!isTauri) throw new Error('结果回传需要桌面端 C/S 模式')
+  return invoke('exchange_ingest_results', { result })
+}
+
+export function exchangeDispatch(
+  pkg: unknown,
+  quickmarkUrl: string,
+  quickmarkToken: string,
+): Promise<unknown> {
+  if (!isTauri) throw new Error('交换包投递需要桌面端')
+  return invoke('exchange_dispatch', { pkg, quickmarkUrl, quickmarkToken })
+}

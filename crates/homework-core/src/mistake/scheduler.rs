@@ -145,9 +145,12 @@ mod tests {
     fn test_next_due_at_skips_days() {
         assert_eq!(next_due_at("2026-10-01", 1), "2026-10-02");
         assert_eq!(next_due_at("2026-10-01", 8), "2026-10-09");
-        // 脏输入不 panic：退回今天
+        // 脏输入不 panic：退回今天（按当前日期计算，不硬编码年份）
         let out = next_due_at("not-a-date", 1);
-        assert!(out.starts_with("2026-"), "回落到当天：{out}");
+        let expected = (chrono::Utc::now().date_naive() + chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
+        assert_eq!(out, expected, "回落到当天：{out}");
     }
 
     /// 端到端：连续通过到毕业需要几次，且中途失败会把进度打回原点。

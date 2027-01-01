@@ -2035,10 +2035,159 @@ fn main() {
             save_teacher_comment,
             // 订正追踪 / 预警确认
             get_correction_summary,
-            ack_warning
+            ack_warning,
+            // P2/P3 跨产品集成
+            itembank_list_items,
+            import_examgen_ref,
+            exchange_build_package,
+            exchange_ingest_results,
+            exchange_dispatch
         ])
         .run(tauri::generate_context!())
         .expect("error while running drafftink tauri application");
+}
+
+// ── P2/P3 跨产品集成（需 C/S 模式 + HubClient 会话）──────────────────
+
+fn require_hub_client(state: &AppState) -> Result<hub_sdk::HubClient, String> {
+    use_server_backend(state)
+        .ok_or_else(|| "仅 C/S 模式可用：请配置 HUB_API_URL 并登录服务端账号".to_string())
+}
+
+async fn hub_json(
+    client: &hub_sdk::HubClient,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let url = format!("{}{}", client.base_url(), path);
+    let mut req = client
+        .http_client()
+        .request(method, &url)
+        .bearer_auth(client.current_token());
+    if let Some(payload) = body {
+        req = req.json(payload);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("无法连接服务端 {url}: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({ "raw": text }));
+    if !status.is_success() {
+        let msg = parsed
+            .get("error")
+            .and_then(|e| e.as_str())
+            .or_else(|| {
+                parsed
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|m| m.as_str())
+            })
+            .or_else(|| parsed.get("message").and_then(|m| m.as_str()))
+            .unwrap_or(&text);
+        return Err(format!("服务端返回 {}: {}", status.as_u16(), msg));
+    }
+    Ok(parsed)
+}
+
+/// GET /api/itembank/items —— 列出本地题库（含 examgen 引用字段），供出包选题。
+#[tauri::command(rename_all = "camelCase")]
+async fn itembank_list_items(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let client = require_hub_client(&state)?;
+    hub_json(&client, reqwest::Method::GET, "/api/itembank/items", None).await
+}
+
+/// POST /api/itembank/import-by-ref —— 按引用从 examgen 拉题入库（P2）。
+#[tauri::command(rename_all = "camelCase")]
+async fn import_examgen_ref(
+    state: State<'_, AppState>,
+    paper_id: String,
+    commit: String,
+    sid: String,
+    capability: String,
+) -> Result<serde_json::Value, String> {
+    let client = require_hub_client(&state)?;
+    let body = serde_json::json!({
+        "paperId": paper_id,
+        "commit": commit,
+        "sid": sid,
+        "capability": capability,
+    });
+    hub_json(
+        &client,
+        reqwest::Method::POST,
+        "/api/itembank/import-by-ref",
+        Some(&body),
+    )
+    .await
+}
+
+/// POST /api/exchange/packages —— 从本地题库按 itemIds 组装 HomeworkPackage（P3）。
+#[tauri::command(rename_all = "camelCase")]
+async fn exchange_build_package(
+    state: State<'_, AppState>,
+    req: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let client = require_hub_client(&state)?;
+    hub_json(
+        &client,
+        reqwest::Method::POST,
+        "/api/exchange/packages",
+        Some(&req),
+    )
+    .await
+}
+
+/// POST /api/exchange/results —— 接收 quickmark 回传结果包（P3）。
+#[tauri::command(rename_all = "camelCase")]
+async fn exchange_ingest_results(
+    state: State<'_, AppState>,
+    result: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let client = require_hub_client(&state)?;
+    hub_json(
+        &client,
+        reqwest::Method::POST,
+        "/api/exchange/results",
+        Some(&result),
+    )
+    .await
+}
+
+/// 直接把交换包投递到 quickmark（可选便捷通道，也支持复制 JSON 手动传递）。
+#[tauri::command(rename_all = "camelCase")]
+async fn exchange_dispatch(
+    package: serde_json::Value,
+    quickmark_url: String,
+    quickmark_token: String,
+) -> Result<serde_json::Value, String> {
+    let base = quickmark_url.trim().trim_end_matches('/');
+    if base.is_empty() || quickmark_token.trim().is_empty() {
+        return Err("请填写 quickmark 地址与 aud=quickmark 的 id token".to_string());
+    }
+    let url = format!("{base}/api/exchange/packages");
+    let resp = reqwest::Client::new()
+        .post(&url)
+        .bearer_auth(quickmark_token.trim())
+        .json(&package)
+        .send()
+        .await
+        .map_err(|e| format!("无法连接 quickmark {url}: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({ "raw": text }));
+    if !status.is_success() || parsed.get("code").and_then(|c| c.as_i64()) == Some(40001) {
+        let msg = parsed
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or(&text);
+        return Err(format!("quickmark 收包失败 {}: {}", status.as_u16(), msg));
+    }
+    Ok(parsed.get("data").cloned().unwrap_or(parsed))
 }
 
 #[cfg(test)]

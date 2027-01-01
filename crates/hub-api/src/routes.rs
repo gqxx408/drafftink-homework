@@ -220,6 +220,10 @@ pub fn router_with_id_auth(
             post(crate::itembank_import::import_by_ref),
         )
         .route(
+            "/api/itembank/items",
+            get(crate::itembank_import::list_local_items),
+        )
+        .route(
             "/api/exchange/packages",
             post(crate::homework_exchange::build_package),
         )
