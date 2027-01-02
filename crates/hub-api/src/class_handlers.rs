@@ -80,10 +80,20 @@ async fn authorize_class(
     crate::write_handlers::authorize(state, sub, class_id).await
 }
 
+/// 写路径：叠加学期边界，上届班级自动只读。
+async fn authorize_class_write(
+    state: &AppState,
+    sub: &str,
+    class_id: i32,
+) -> Result<(PgPool, i32), (StatusCode, Json<Value>)> {
+    crate::write_handlers::authorize_write(state, sub, class_id).await
+}
+
 /// 当前教师名下的班级。无归属校验（列表本身就是按 teacher 过滤）。
 pub async fn list_classes(
     State(state): State<AppState>,
     user: Extension<UserClaims>,
+    sem: Option<Extension<crate::semester::SemesterContext>>,
 ) -> Result<Json<Vec<ClassWire>>, (StatusCode, Json<Value>)> {
     let Some(crate::routes::BusinessDb::Pg(pool)) = state.business.as_ref() else {
         return Err(err(
@@ -98,13 +108,19 @@ pub async fn list_classes(
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "STORAGE", "存储错误"))?
         .ok_or_else(|| err(StatusCode::FORBIDDEN, "FORBIDDEN", "无权访问"))?;
-    let rows = sqlx::query("SELECT id, name FROM classes WHERE teacher_id = $1 ORDER BY id")
+    let rows = sqlx::query("SELECT id, name, semester FROM classes WHERE teacher_id = $1 ORDER BY id")
         .bind(teacher_id)
         .fetch_all(pool)
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "STORAGE", "存储错误"))?;
     Ok(Json(
         rows.iter()
+            .filter(|r| {
+                let semester: Option<String> = r.get("semester");
+                sem.as_ref()
+                    .map(|s| s.visible_in_list(semester.as_deref()))
+                    .unwrap_or(true)
+            })
             .map(|r| ClassWire {
                 id: r.get("id"),
                 name: r.get("name"),
@@ -119,6 +135,14 @@ pub async fn list_students(
     user: Extension<UserClaims>,
 ) -> Result<Json<Vec<StudentWire>>, (StatusCode, Json<Value>)> {
     let (pool, _) = authorize_class(&state, &user.sub, class_id).await?;
+    crate::audit::record_read(
+        &state,
+        &user.sub,
+        crate::audit::VIEW_CLASS,
+        &format!("class:{class_id}"),
+        Some("scope=student_roster"),
+    )
+    .await?;
     let rows = sqlx::query(
         "SELECT id, class_id, student_number, name FROM students WHERE class_id = $1 ORDER BY student_number",
     )
@@ -239,7 +263,7 @@ pub async fn create_assignment(
     user: Extension<UserClaims>,
     Json(req): Json<CreateAssignmentReq>,
 ) -> Result<Json<AssignmentWire>, (StatusCode, Json<Value>)> {
-    let (pool, _) = authorize_class(&state, &user.sub, class_id).await?;
+    let (pool, _) = authorize_class_write(&state, &user.sub, class_id).await?;
     if req.date.trim().is_empty() || req.content.trim().is_empty() {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -282,7 +306,7 @@ pub async fn delete_class(
     Path(class_id): Path<i32>,
     user: Extension<UserClaims>,
 ) -> Result<StatusCode, (StatusCode, Json<Value>)> {
-    let (pool, _) = authorize_class(&state, &user.sub, class_id).await?;
+    let (pool, _) = authorize_class_write(&state, &user.sub, class_id).await?;
     sqlx::query("DELETE FROM classes WHERE id = $1")
         .bind(class_id)
         .execute(&pool)
@@ -310,6 +334,14 @@ pub async fn correction_summary(
     Path(class_id): Path<i32>,
 ) -> Result<Json<Vec<CorrectionRowWire>>, (StatusCode, Json<Value>)> {
     let (pool, _) = crate::write_handlers::authorize(&state, &user.sub, class_id).await?;
+    crate::audit::record_read(
+        &state,
+        &user.sub,
+        crate::audit::VIEW_CLASS,
+        &format!("class:{class_id}"),
+        Some("scope=correction_summary"),
+    )
+    .await?;
     let rows = sqlx::query(
         "SELECT a.id AS assignment_id, a.date::text AS date, a.title,
                 COUNT(*) AS total,

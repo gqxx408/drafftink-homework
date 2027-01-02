@@ -161,6 +161,54 @@ pub async fn ensure_mistake_tables(pool: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 角色时间窗与全局只追加审计表（与 SQLite 006/007 迁移同构）。
+/// PG 侧同样用触发器在数据库层阻断 UPDATE/DELETE，应用侧无法绕过。
+pub async fn ensure_audit_and_roles(pool: &PgPool) -> anyhow::Result<()> {
+    sqlx::query(
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS semester TEXT;
+         ALTER TABLE users ADD COLUMN IF NOT EXISTS role_valid_from TEXT;
+         ALTER TABLE users ADD COLUMN IF NOT EXISTS role_valid_until TEXT;
+         CREATE TABLE IF NOT EXISTS audit_log (
+             id          TEXT PRIMARY KEY,
+             occurred_at TEXT NOT NULL,
+             actor       TEXT NOT NULL,
+             action      TEXT NOT NULL,
+             target      TEXT NOT NULL,
+             result      TEXT NOT NULL DEFAULT 'ok',
+             detail      TEXT
+         );
+         CREATE INDEX IF NOT EXISTS idx_audit_occurred ON audit_log (occurred_at DESC);
+         CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_log (actor, occurred_at DESC);
+         CREATE INDEX IF NOT EXISTS idx_audit_target ON audit_log (target, occurred_at DESC);
+         CREATE OR REPLACE FUNCTION forbid_audit_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             RAISE EXCEPTION 'audit_log is append-only';
+         END; $$;
+         DROP TRIGGER IF EXISTS audit_no_update ON audit_log;
+         CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_log
+             FOR EACH ROW EXECUTE FUNCTION forbid_audit_mutation();
+         DROP TRIGGER IF EXISTS audit_no_delete ON audit_log;
+         CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_log
+             FOR EACH ROW EXECUTE FUNCTION forbid_audit_mutation();
+         CREATE TABLE IF NOT EXISTS role_assignments (
+             id          TEXT PRIMARY KEY,
+             subject_key TEXT NOT NULL,
+             role        TEXT NOT NULL,
+             semester    TEXT NOT NULL,
+             valid_from  TEXT NOT NULL,
+             valid_until TEXT,
+             created_at  TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_role_assignments_subject
+             ON role_assignments (subject_key, valid_from, valid_until);
+         CREATE INDEX IF NOT EXISTS idx_role_assignments_semester
+             ON role_assignments (semester);",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// 应用全部 PG schema 补丁（启动与测试共用）。
 pub async fn ensure_all(pool: &PgPool) -> anyhow::Result<()> {
     ensure_user_role(pool).await?;
@@ -170,5 +218,6 @@ pub async fn ensure_all(pool: &PgPool) -> anyhow::Result<()> {
     ensure_knowledge_points(pool).await?;
     ensure_teacher_comments(pool).await?;
     ensure_mistake_tables(pool).await?;
+    ensure_audit_and_roles(pool).await?;
     Ok(())
 }

@@ -403,3 +403,29 @@ pub struct User {
     #[serde(default)]
     pub class_ids: Vec<String>,
 }
+
+/// 只追加审计记录（`audit_log` 表，与 contracts::AuditEvent 同构）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditRecord {
+    pub id: String,
+    pub occurred_at: String,
+    pub actor: String,
+    pub action: String,
+    pub target: String,
+    pub result: String,
+    pub detail: Option<String>,
+}
+
+/// 角色时间窗 / 学期边界授权（`role_assignments` 表）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleAssignment {
+    pub id: String,
+    pub subject_key: String,
+    pub role: Role,
+    pub semester: String,
+    pub valid_from: String,
+    pub valid_until: Option<String>,
+    pub created_at: String,
+}

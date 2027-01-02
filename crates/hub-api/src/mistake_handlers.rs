@@ -118,6 +118,15 @@ pub async fn add_wrong_question(
         Some(t) if t == teacher_id => {}
         _ => return Err(err(StatusCode::FORBIDDEN, "FORBIDDEN", "学生与作业不属于你的班级")),
     }
+    let class_id: Option<i32> =
+        sqlx::query_scalar("SELECT class_id FROM students WHERE id = $1")
+            .bind(req.student_id)
+            .fetch_optional(&pool)
+            .await
+            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "STORAGE", "存储错误"))?;
+    if let Some(class_id) = class_id {
+        crate::write_handlers::ensure_semester_writable(&state, &user.sub, &pool, class_id).await?;
+    }
 
     let mut tx = pool
         .begin()
@@ -252,6 +261,14 @@ pub async fn get_student_mastery(
         Some(x) if x == t => {}
         _ => return Err(err(StatusCode::FORBIDDEN, "FORBIDDEN", "学生不属于你的班级")),
     }
+    crate::audit::record_read(
+        &state,
+        &user.sub,
+        crate::audit::VIEW_STUDENT,
+        &format!("student:{student_id}"),
+        Some("scope=mastery"),
+    )
+    .await?;
     let subject = q.subject;
     let kps: Vec<aggregate::KpNode> = sqlx::query_as::<_, (i32, String, Option<i32>)>(
         "SELECT id, name, parent_id FROM knowledge_points WHERE subject = $1 ORDER BY id",
@@ -312,6 +329,14 @@ pub async fn get_review_queue(
     axum::extract::Query(q): axum::extract::Query<ReviewDayQuery>,
 ) -> Result<Json<Vec<homework_core::mistake::ReviewItem>>, (StatusCode, Json<Value>)> {
     let pool = authorize_class(&state, &user.sub, class_id).await?;
+    crate::audit::record_read(
+        &state,
+        &user.sub,
+        crate::audit::VIEW_CLASS,
+        &format!("class:{class_id}"),
+        Some("scope=review_queue"),
+    )
+    .await?;
     let day = match q.day.as_deref() {
         Some(d) if !d.trim().is_empty() => d.trim().to_string(),
         _ => today_str(),
@@ -490,6 +515,14 @@ pub async fn get_class_heatmap(
     axum::extract::Query(q): axum::extract::Query<SubjectQuery>,
 ) -> Result<Json<homework_core::mistake::ClassHeatmap>, (StatusCode, Json<Value>)> {
     let pool = authorize_class(&state, &user.sub, class_id).await?;
+    crate::audit::record_read(
+        &state,
+        &user.sub,
+        crate::audit::VIEW_CLASS,
+        &format!("class:{class_id}"),
+        Some("scope=heatmap"),
+    )
+    .await?;
     let subject = q.subject.clone();
     let kps: Vec<(i32, String)> = sqlx::query_as(
         "SELECT DISTINCT k.id, k.name

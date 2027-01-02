@@ -268,6 +268,14 @@ pub async fn list_class_comments(
 ) -> Result<Json<Vec<TeacherCommentWire>>, (StatusCode, Json<Value>)> {
     let pool = pg_pool(&state)?;
     crate::write_handlers::authorize(&state, &user.sub, class_id).await?;
+    crate::audit::record_read(
+        &state,
+        &user.sub,
+        crate::audit::VIEW_CLASS,
+        &format!("class:{class_id}"),
+        Some("scope=teacher_comments"),
+    )
+    .await?;
     let semester = resolve_semester(&pool, class_id).await?;
     let rows = sqlx::query(
         "SELECT tc.student_id, tc.semester, tc.text,
@@ -327,7 +335,7 @@ pub async fn save_teacher_comment(
     Json(req): Json<SaveCommentReq>,
 ) -> Result<StatusCode, (StatusCode, Json<Value>)> {
     let pool = pg_pool(&state)?;
-    crate::write_handlers::authorize(&state, &user.sub, class_id).await?;
+    crate::write_handlers::authorize_write(&state, &user.sub, class_id).await?;
     let belongs: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM students WHERE id=$1 AND class_id=$2)")
         .bind(student_id)
         .bind(class_id)

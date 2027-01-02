@@ -291,9 +291,17 @@ pub async fn get_profile(
     if !can_view_profile(&user, class) {
         return Err(err(StatusCode::FORBIDDEN, "forbidden"));
     }
-    // 审计：学生档案访问。
+    // 审计：学生档案访问（只追加落库 + 文件日志双留痕）。
     let tid = TraceId::new();
     audit_log("profile_access", &user.sub, "student", &format!("student_id={}", id), Some(tid.as_str()));
+    crate::audit::record_read(
+        &state,
+        &user.sub,
+        crate::audit::VIEW_STUDENT,
+        &format!("student:{id}"),
+        Some("scope=profile"),
+    )
+    .await?;
     Ok(Json(json!(profile)))
 }
 
@@ -515,7 +523,7 @@ pub async fn grade_snapshot(
         }
     };
 
-    // 审计：谁在什么时候读了哪个班的成绩单（L3 敏感数据访问留痕）。
+    // 审计：谁在什么时候读了哪个班的成绩单（只追加落库 + 文件日志双留痕）。
     let tid = TraceId::new();
     audit_log(
         "grade_snapshot_read",
@@ -524,5 +532,13 @@ pub async fn grade_snapshot(
         &format!("class_id={class_id}"),
         Some(tid.as_str()),
     );
+    crate::audit::record_read(
+        &state,
+        &user.sub,
+        crate::audit::VIEW_CLASS,
+        &format!("class:{class_id}"),
+        Some("scope=grade_snapshot"),
+    )
+    .await?;
     Ok(Json(snapshot))
 }

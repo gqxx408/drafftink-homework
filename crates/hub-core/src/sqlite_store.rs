@@ -12,8 +12,8 @@ use std::str::FromStr;
 
 use crate::error::{HubError, Result};
 use crate::models::{
-    AlertStatus, Role, Severity, SignedEventRecord, StudentId, StudentProfile, Subject,
-    TeacherNote, User, UserId, Visibility, Warning, WhiteboardRecord,
+    AlertStatus, AuditRecord, Role, RoleAssignment, Severity, SignedEventRecord, StudentId,
+    StudentProfile, Subject, TeacherNote, User, UserId, Visibility, Warning, WhiteboardRecord,
 };
 use crate::rules::WarningRule;
 use crate::store::Store;
@@ -517,6 +517,156 @@ impl Store for SqliteStore {
             .await?;
         Ok(())
     }
+
+    async fn record_audit(&self, record: &AuditRecord) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO audit_log (id, occurred_at, actor, action, target, result, detail)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&record.id)
+        .bind(&record.occurred_at)
+        .bind(&record.actor)
+        .bind(&record.action)
+        .bind(&record.target)
+        .bind(&record.result)
+        .bind(&record.detail)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn list_audit(
+        &self,
+        actor: Option<&str>,
+        action: Option<&str>,
+        target: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<AuditRecord>> {
+        let mut sql = String::from(
+            "SELECT id, occurred_at, actor, action, target, result, detail
+               FROM audit_log WHERE 1=1",
+        );
+        if actor.is_some() {
+            sql.push_str(" AND actor = ?");
+        }
+        if action.is_some() {
+            sql.push_str(" AND action = ?");
+        }
+        if target.is_some() {
+            sql.push_str(" AND target = ?");
+        }
+        sql.push_str(" ORDER BY occurred_at DESC, rowid DESC LIMIT ?");
+        let mut q = sqlx::query(&sql);
+        if let Some(v) = actor {
+            q = q.bind(v);
+        }
+        if let Some(v) = action {
+            q = q.bind(v);
+        }
+        if let Some(v) = target {
+            q = q.bind(v);
+        }
+        q = q.bind(limit.clamp(1, 500) as i64);
+        let rows = q.fetch_all(&self.pool).await?;
+        Ok(rows
+            .iter()
+            .map(|r| AuditRecord {
+                id: r.get("id"),
+                occurred_at: r.get("occurred_at"),
+                actor: r.get("actor"),
+                action: r.get("action"),
+                target: r.get("target"),
+                result: r.get("result"),
+                detail: r.get("detail"),
+            })
+            .collect())
+    }
+
+    async fn role_window(
+        &self,
+        subject_key: &str,
+    ) -> Result<Option<(String, Option<String>, Option<String>)>> {
+        let row = sqlx::query(
+            "SELECT COALESCE(semester,''), role_valid_from, role_valid_until
+               FROM users WHERE id = ?",
+        )
+        .bind(subject_key)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some((
+            row.get(0),
+            row.get("role_valid_from"),
+            row.get("role_valid_until"),
+        )))
+    }
+
+    async fn list_role_assignments(&self, subject_key: &str) -> Result<Vec<RoleAssignment>> {
+        let rows = sqlx::query(
+            "SELECT id, subject_key, role, semester, valid_from, valid_until, created_at
+               FROM role_assignments WHERE subject_key = ? ORDER BY valid_from DESC",
+        )
+        .bind(subject_key)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(role_assignment_from_row).collect()
+    }
+
+    async fn all_role_assignments(&self) -> Result<Vec<RoleAssignment>> {
+        let rows = sqlx::query(
+            "SELECT id, subject_key, role, semester, valid_from, valid_until, created_at
+               FROM role_assignments ORDER BY valid_from DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(role_assignment_from_row).collect()
+    }
+
+    async fn upsert_role_assignment(&self, assignment: &RoleAssignment) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO role_assignments
+             (id, subject_key, role, semester, valid_from, valid_until, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               role = excluded.role,
+               semester = excluded.semester,
+               valid_from = excluded.valid_from,
+               valid_until = excluded.valid_until",
+        )
+        .bind(&assignment.id)
+        .bind(&assignment.subject_key)
+        .bind(assignment.role.as_str())
+        .bind(&assignment.semester)
+        .bind(&assignment.valid_from)
+        .bind(&assignment.valid_until)
+        .bind(&assignment.created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn delete_role_assignment(&self, id: &str) -> Result<bool> {
+        let changed = sqlx::query("DELETE FROM role_assignments WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(changed.rows_affected() > 0)
+    }
+}
+
+fn role_assignment_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<RoleAssignment> {
+    let raw: String = row.get("role");
+    Ok(RoleAssignment {
+        id: row.get("id"),
+        subject_key: row.get("subject_key"),
+        role: Role::from_str(&raw).unwrap_or_default(),
+        semester: row.get("semester"),
+        valid_from: row.get("valid_from"),
+        valid_until: row.get("valid_until"),
+        created_at: row.get("created_at"),
+    })
 }
 
 /// 从查询行构造 Warning。

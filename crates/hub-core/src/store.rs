@@ -10,7 +10,8 @@ use async_trait::async_trait;
 
 use crate::error::Result;
 use crate::models::{
-    Role, SignedEventRecord, StudentProfile, TeacherNote, User, UserId, Warning, WhiteboardRecord,
+    AuditRecord, Role, RoleAssignment, SignedEventRecord, StudentProfile, TeacherNote, User, UserId,
+    Warning, WhiteboardRecord,
 };
 use crate::rules::WarningRule;
 
@@ -71,6 +72,29 @@ pub trait Store: Send + Sync {
     async fn claim_event(&self, event_id: &str, topic: &str, payload_hash: &str) -> Result<bool>;
     /// 处理失败时释放认领，允许投递方重试。
     async fn release_event(&self, event_id: &str) -> Result<()>;
+
+    // ---- 只追加审计与角色时间窗（学期边界） ----
+    /// 追加一条敏感读/导出审计记录（数据库触发器禁止 UPDATE/DELETE）。
+    async fn record_audit(&self, record: &AuditRecord) -> Result<()>;
+    /// 按操作者/动作/对象筛选审计记录，按时间倒序返回。
+    async fn list_audit(
+        &self,
+        actor: Option<&str>,
+        action: Option<&str>,
+        target: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<AuditRecord>>;
+    /// 存量账号的角色时间窗（users 表的 semester / role_valid_from / role_valid_until）。
+    /// 返回 `(semester, valid_from, valid_until)`；均空表示无时间窗（长期有效）。
+    async fn role_window(&self, subject_key: &str) -> Result<Option<(String, Option<String>, Option<String>)>>;
+    /// 列出某主体的全部角色时间窗（换届历史）。
+    async fn list_role_assignments(&self, subject_key: &str) -> Result<Vec<RoleAssignment>>;
+    /// 列出全部角色时间窗（管理端溯源）。
+    async fn all_role_assignments(&self) -> Result<Vec<RoleAssignment>>;
+    /// 幂等写入角色时间窗。
+    async fn upsert_role_assignment(&self, assignment: &RoleAssignment) -> Result<()>;
+    /// 按 id 删除角色时间窗（仅管理端，操作本身留审计）。
+    async fn delete_role_assignment(&self, id: &str) -> Result<bool>;
 }
 
 /// 返回今天的日期字符串（YYYY-MM-DD）。

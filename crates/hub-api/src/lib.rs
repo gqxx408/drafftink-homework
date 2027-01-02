@@ -5,6 +5,8 @@
 //! - `lib`（本文件）：把路由/处理逻辑导出为库，供 `tests/` 集成测试**同进程引用**，
 //!   复用同一套逻辑而无需走网络端口（`tower::ServiceEyt::oneshot` 直接发请求）。
 
+/// 全局敏感读/导出审计（本地只追加 + 可选汇聚 id）
+pub mod audit;
 /// 认证源：PG 业务库（C/S 统一账号）或中枢库（单机兼容）
 pub mod auth_source;
 pub mod handlers;
@@ -35,5 +37,7 @@ pub mod mistake_handlers;
 pub mod middleware;
 pub mod rate_limit;
 pub mod routes;
+/// 学期边界 / 角色时间窗
+pub mod semester;
 
 pub use routes::AppState;

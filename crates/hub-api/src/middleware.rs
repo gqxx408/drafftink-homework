@@ -1,5 +1,7 @@
 //! 鉴权中间件：解析 Bearer JWT 并注入 UserClaims，配合角色守卫做权限控制。
 
+use std::str::FromStr;
+
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
@@ -11,6 +13,7 @@ use axum_extra::TypedHeader;
 
 use drafftink_contracts::{AccessClaims, ActorRole};
 use hub_core::auth::{jwt_secret, verify_and_extract_claims, UserClaims};
+use hub_core::models::Role;
 use serde_json::json;
 
 use crate::routes::AppState;
@@ -101,7 +104,7 @@ pub async fn auth_middleware(
     };
     let token = header.token().to_string();
 
-    let claims = match state.id_auth.as_ref() {
+    let mut claims = match state.id_auth.as_ref() {
         Some(id_auth) => match id_auth.verify_access_claims(&token).await {
             Ok(access) => match id_to_user_claims(access) {
                 Some(c) => c,
@@ -123,14 +126,26 @@ pub async fn auth_middleware(
     // 认证源与登录一致：PG 模式查 PG.users.username，中枢库模式查 user_exists。
     // 两边不同源时会把「PG 登录发的 sub」拿去中枢库查而误拒，故必须与 auth_source 同源。
     match crate::auth_source::principal_exists(&state, &claims.sub).await {
-        Ok(true) => {
-            req.extensions_mut().insert(claims);
-            next.run(req).await
-        }
-        Ok(false) => unauthorized(),
+        Ok(true) => {}
+        Ok(false) => return unauthorized(),
         // 存储不可用时按失败处理（拒绝服务），避免放行.
-        Err(_) => internal_error(),
+        Err(_) => return internal_error(),
     }
+
+    // 学期边界 / 角色时间窗：在鉴权后统一解析生效角色，角色守卫与业务端点
+    // 只能看到未过期任期；全部窗口过期则拒绝访问（403）。
+    let claimed_role = Role::from_str(&claims.role).unwrap_or_default();
+    match crate::semester::resolve(&state, &claims.sub, claimed_role).await {
+        Ok(ctx) => {
+            claims.role = ctx.effective_role.as_str().to_string();
+            req.extensions_mut().insert(ctx);
+        }
+        Err(crate::semester::SemesterError::Expired) => return forbidden(),
+        Err(crate::semester::SemesterError::Storage) => return internal_error(),
+    }
+
+    req.extensions_mut().insert(claims);
+    next.run(req).await
 }
 
 async fn guard(req: Request, next: Next, allowed: &'static [&'static str]) -> Response {

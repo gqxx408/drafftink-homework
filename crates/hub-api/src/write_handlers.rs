@@ -82,6 +82,53 @@ pub(crate) async fn authorize(
     }
 }
 
+/// 写路径归属校验：在 `authorize` 之上叠加学期边界，上届班级自动只读（403 `SEMESTER_EXPIRED`），
+/// 并留一条 `denied` 审计。读路径仍走 `authorize`，保证换届后可读不可改。
+pub(crate) async fn authorize_write(
+    state: &AppState,
+    sub: &str,
+    class_id: i32,
+) -> Result<(PgPool, i32), (StatusCode, Json<Value>)> {
+    let (pool, teacher_id) = authorize(state, sub, class_id).await?;
+    ensure_semester_writable(state, sub, &pool, class_id).await?;
+    Ok((pool, teacher_id))
+}
+
+/// 仅检查学期写边界（供非 `authorize` 归属口径的写端点复用）。
+pub(crate) async fn ensure_semester_writable(
+    state: &AppState,
+    sub: &str,
+    pool: &PgPool,
+    class_id: i32,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let semester: Option<String> =
+        sqlx::query_scalar("SELECT semester FROM classes WHERE id = $1")
+            .bind(class_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "STORAGE", "存储错误"))?;
+    let ctx = crate::semester::resolve(state, sub, hub_core::models::Role::Teacher)
+        .await
+        .map_err(|_| err(StatusCode::FORBIDDEN, "SEMESTER_EXPIRED", "角色任期已过期"))?;
+    if !ctx.can_write(semester.as_deref()) {
+        let detail = semester.as_deref().map(|s| format!("semester={s}"));
+        crate::audit::record_denied(
+            state,
+            sub,
+            "class.write",
+            &format!("class:{class_id}"),
+            detail.as_deref(),
+        )
+        .await?;
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "SEMESTER_EXPIRED",
+            "上届班级数据只读，不得修改",
+        ));
+    }
+    Ok(())
+}
+
 /// 一条本地预警（与桌面端 `WarningDto` 字段对齐；不是中枢库的 `Warning`）。
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -135,7 +182,7 @@ pub async fn save_submissions(
     user: Extension<UserClaims>,
     Json(deltas): Json<Vec<SubmissionDeltaWire>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let (pool, _teacher_id) = authorize(&state, &user.sub, class_id).await?;
+    let (pool, _teacher_id) = authorize_write(&state, &user.sub, class_id).await?;
     if deltas.is_empty() {
         return Ok(Json(json!({ "status": "ok", "saved": 0 })));
     }
@@ -249,7 +296,7 @@ pub async fn import_students(
     user: Extension<UserClaims>,
     body: axum::body::Bytes,
 ) -> Result<Json<ImportReportWire>, (StatusCode, Json<Value>)> {
-    let (pool, _teacher_id) = authorize(&state, &user.sub, class_id).await?;
+    let (pool, _teacher_id) = authorize_write(&state, &user.sub, class_id).await?;
     if body.is_empty() {
         return Ok(Json(ImportReportWire {
             added: 0,

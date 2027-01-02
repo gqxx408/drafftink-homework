@@ -39,6 +39,8 @@ pub struct AppState {
     /// `Some` 时鉴权中间件优先走 id RS256，失败回退 HS256（迁移期双通道）；
     /// `None` = 未接 id，保持纯 HS256 旧行为。
     pub id_auth: Option<Arc<drafftink_id_client::JwksVerifier>>,
+    /// 可选的全校审计汇聚通道（id `/api/id/audit`）；本地只追加审计始终启用。
+    pub audit_sink: Option<Arc<crate::audit::AuditSink>>,
 }
 
 /// 构建应用的根路由。
@@ -50,6 +52,7 @@ pub struct AppState {
 /// - `/api/warnings/*`：需 HeadTeacher 或 Admin
 /// - `/api/rules/*`、`/api/integration/events`：需 Admin
 /// - `/api/itembank/import-by-ref`：需 Teacher / HeadTeacher / Admin
+/// - `/api/audit`、`/api/role-assignments`：需 Admin（审计溯源与学期边界）
 pub fn router(store: SharedStore, bus: EventBus) -> Router {
     router_with_business(store, bus, None)
 }
@@ -79,6 +82,7 @@ pub fn router_with_id_auth(
         login_limiter: Arc::new(LoginLimiter::new()),
         business,
         id_auth,
+        audit_sink: crate::audit::AuditSink::from_env().map(Arc::new),
     };
     // 鉴权中间件需要 Store 做「被删用户吊销」检查：用 with_state 绑定与最终一致的 AppState。
     let auth = middleware::from_fn_with_state(state.clone(), auth_middleware);
@@ -234,6 +238,20 @@ pub fn router_with_id_auth(
         .layer(middleware::from_fn(require_teacher_or_admin))
         .layer(auth.clone());
 
+    let audit = Router::new()
+        .route("/api/audit", get(crate::audit::list_audit_handler))
+        .route(
+            "/api/role-assignments",
+            get(crate::semester::list_assignments_handler)
+                .post(crate::semester::create_assignment_handler),
+        )
+        .route(
+            "/api/role-assignments/:id",
+            axum::routing::delete(crate::semester::delete_assignment_handler),
+        )
+        .layer(middleware::from_fn(require_admin))
+        .layer(auth.clone());
+
     Router::new()
         .merge(public)
         .merge(students)
@@ -242,6 +260,7 @@ pub fn router_with_id_auth(
         .merge(rules)
         .merge(integration)
         .merge(itembank)
+        .merge(audit)
         .layer(DefaultBodyLimit::max(5 * 1024 * 1024))
         .with_state(state)
 }
